@@ -12,7 +12,7 @@ MootPrint는 사용자의 이동 경로와 상태(배터리, 충전 여부, 네�
 
 ```mermaid
 flowchart TD
-    subgraph Client ["Android 모바일 클라이언트 (MootPrint v2.3.5)"]
+    subgraph Client ["Android 모바일 클라이언트 (MootPrint v2.4.0)"]
         Sensors["GPS / Network / Activity Recognition"] --> Tracker["HybridLocationManager\n(15분 정시 무조건 + 5분 조건부)"]
         Tracker --> RoomDB["Room Database v3\n(오프라인 버퍼, timezoneOffset 포함)"]
         RoomDB --> SyncEngine["LocationRepository\n(단건 및 Batch 동기화)"]
@@ -51,7 +51,7 @@ flowchart TD
 
 사용자의 일상 이동 경로를 배터리 소모를 최소화하면서 누락 없이 정밀 수집하는 모바일 클라이언트입니다.
 
-- **버전**: `2.3.5` (`versionCode 16`)
+- **버전**: `2.4.0` (`versionCode 18`)
 - **타깃 SDK**: Android SDK 36 (Min SDK 26)
 
 ### 1.1 핵심 기능 및 추적 메커니즘
@@ -62,14 +62,15 @@ flowchart TD
   - 실제 이동 중(`moving=true`) 미갱신·저정밀 캐시 수신 시 2차 GNSS(15s) $\rightarrow$ 3차 BALANCED(7s) $\rightarrow$ 4차 능동 FLP+`LocationManager` 병렬 폴백(10초)을 순차 시도하며, 정지 직후(`moving=false, hasMoved=true`) 슬롯에서는 재측위 루프를 생략.
 - **백그라운드 생명주기 및 절전 최적화 대응**:
   - `Exact Alarm` $\rightarrow$ `WorkManager` 백업 체인 전환 지원.
+  - 신규 설치·재로그인 직후 즉시 1회 초기 기록(`START_TRACKING`) 및 권한/GPS 미준비(`ENV_NOT_READY`) 상태에서도 알람 체인을 유지하다 환경 준비 즉시 기록(`ENV_READY`) 복구 지원.
   - `TrackingWatchdogWorker`: 15분 주기로 알람 체인 생존 상태를 감시하고 끊김 발생 시 자동 복구.
-  - `BootReceiver`: 부팅 완료(`BOOT_COMPLETED`), 권한 변경, 앱 업데이트(`MY_PACKAGE_REPLACED`) 시 추적 체인 자동 승계 및 복구.
+  - `BootReceiver`: 로그인 사용자에 한해 부팅 완료(`BOOT_COMPLETED`), Exact Alarm 권한 변경, 앱 업데이트(`MY_PACKAGE_REPLACED`) 시 추적 체인 자동 승계 및 복구.
   - `LocationTrackingService`: 포그라운드 알림 유지 및 적응형(정지 5분 / 이동 1분 / 저전력 10분) 위치 보조 수집.
 - **해외 타임존 이동 및 오프라인 일괄 전송 정렬 보호**:
   - `TimezoneOffsetUtils`: 측정 시점의 타임존 오프셋(`timezoneOffset`)을 캡처하여 보관.
   - 오프라인 상태(비행기 모드 등)에서 수집된 기록이 해외 착륙 후 일괄 전송될 때 동기화 시점의 기기 타임존으로 시간이 왜곡되는 문제를 방지하고, 측정 당시 오프셋 기준 단말기 로컬 시각(`toRecordLocalDateTime`)으로 직렬화 전송.
 - **로컬 저장소 및 마이그레이션**:
-  - `LocationDatabase`: Room DB v2 $\rightarrow$ v3 마이그레이션(`MIGRATION_2_3`) 적용. 미동기화 오프라인 레코드를 파괴하지 않고 `timezoneOffset` 컬럼을 안전하게 추가.
+  - `LocationDatabase`: Room DB v1 $\rightarrow$ v2 $\rightarrow$ v3 비파괴 마이그레이션(`MIGRATION_1_2`, `MIGRATION_2_3`) 적용. 구버전 및 미동기화 오프라인 레코드를 파괴하지 않고 누락 컬럼과 `timezoneOffset` 컬럼을 안전하게 추가.
   - `DuplicatePreventionHelper`: SharedPreferences 기반 메모리 캐싱으로 중복 검사 시 DB 부하 제거.
 - **사용자 인터페이스 (UI)**:
   - `MapActivity`: Naver Map(기본) 및 Google Maps 듀얼 렌더러 지원, 날짜별 궤적 조회, 시간 및 UTC 타임존 라벨 표기.
@@ -140,6 +141,21 @@ flowchart TD
 ---
 
 ## 📋 4. 주요 변경 이력 (Version History)
+
+### v2.4.0 (2026-11-28)
+
+- **Android 앱 (`MootPrint`)**:
+  - **앱 업데이트 복구 및 구버전 작업 정리 (`BootReceiver`, `HybridLocationManager`, `TrackingWatchdogWorker`)**: `MY_PACKAGE_REPLACED` 수신 시 로그인 여부를 확인한 뒤 로그인 사용자에 한해 알람·활동 전환·워치독 체인과 `AuthSessionWorker`를 즉시 재시작해 업데이트 후 기록 공백을 방지. `TrackingWatchdogWorker`가 `STALE_HEARTBEAT` 복구 시 누락된 15분 정각 슬롯(`catchUpSlotAt`)을 전달하도록 보완하고, `ensureAlarmChainScheduled()`와 워치독에서도 구버전 `hybrid_location_periodic` 잔여 작업을 취소하도록 개선
+  - **알람 프로필 조회 오류 방어 (`LocationAlarmReceiver`)**: `UserPreferences` 조회 실패(`isFailure`)를 로그아웃으로 오인해 추적 체인과 워치독을 영구 중지하던 문제를 수정하고, 읽기 오류 시 다음 5분 알람을 유지한 채 진단 로그(`USER_PREFS_READ_ERROR`)를 기록하도록 보강
+  - **권한 설정 복귀 및 가이드 팝업 흐름 개선 (`MainActivity`, `DeviceOptimizationHelper`)**: 설정 이동 대상을 `SettingsReturnTarget`(전경 위치·백그라운드 위치·활동 인식·GPS)으로 분리하고 `onSaveInstanceState`로 상태를 보존해 설정 복귀 시 다음 권한 단계 누락·재질문을 방지. 설정 가이드 `showAllGuides()`에서 "확인" 클릭 시에만 다음 권한 가이드를 표시해 "설정으로 이동"/취소 시 팝업 중첩을 차단
+  - **정지 캐시 우선 조건 정교화 및 DB v1 마이그레이션 (`LocationWorker`, `LocationDatabase`)**: `INITIAL_*`·`EXACT_ALARM_ENV_READY` 트리거, `ACTIVITY_RECOGNITION` 미허용, 기준 네트워크 미존재(`lastRecordedNetworkType == null`) 시 15분 캐시 우선 사용을 제외하고, 비신뢰 캐시 보완 `BALANCED` 측위 시 신선도 제한(`ACTIVE_NETWORK_MAX_AGE_MS`)과 정확한 소스 라벨(`NET_REFRESH`/`COARSE`)을 적용. `MIGRATION_1_2` 추가로 v1→v3 직접 업데이트 시에도 로컬 기록이 유지되도록 개선
+
+### v2.3.6 (2026-11-28)
+
+- **Android 앱 (`MootPrint`)**:
+  - **신규 설치자 알림 체인 및 초기 기록 보장 (`HybridLocationManager`, `LocationAlarmReceiver`, `TrackingWatchdogWorker`)**: 첫 추적 시작 시 직전 기록이 없거나 로그아웃 후 15분 이상 공백이 있으면 즉시 1회 초기 기록(`START_TRACKING`)을 실행. 위치·백그라운드 권한 또는 GPS가 미준비된 상태(`ENV_NOT_READY`)에서는 알람 체인을 중단하지 않고 대기 상태를 유지하며, 환경이 준비되는 즉시 알람 또는 워치독이 1회 기록(`ENV_READY`)을 트리거하도록 개선
+  - **온보딩 권한 흐름 및 대략적 위치 지원 (`MainActivity`, `LocationWorker`)**: `ACCESS_COARSE_LOCATION` 단독 허용 시에도 위치 권한을 인정하고, `LocationWorker`가 `isCoarseOnly` 환경에서 정확도 임계치로 인한 무한 재측위·실패를 겪지 않도록 보완. 백그라운드 위치·신체활동 권한 다이얼로그 취소 시에도 다음 권한 단계와 추적 컨트롤 초기화가 끊기지 않도록 수정
+  - **로그인 상태 경쟁 조건 및 부팅 복구 정합성 개선 (`MainViewModel`, `AuthRepository`, `BootReceiver`)**: Google 로그인 진행 중(`isSigningIn`) `LoginState.Idle` 덮어쓰기 방지 및 로그인 완료 후 프로필 동기화 보완. `BootReceiver`는 로그인된 사용자(`hasServerIdentity`)인 경우에만 추적 체인과 워치독을 재시작하고, `LocationAlarmReceiver`는 미로그인 상태일 때 알람 체인을 정리하도록 수정
 
 ### v2.3.5 (2026-11-28)
 
