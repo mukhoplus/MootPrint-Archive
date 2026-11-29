@@ -21,10 +21,13 @@ flowchart TD
     end
 
     subgraph Server ["백엔드 서버 (MootPrint-Server v1.2.3-SNAPSHOT)"]
-        AuthFilter["Security / JWT / AdminApiKeyAuthFilter"] --> Controller["Location / Stats / DiagnosticLog V2 Controllers"]
+        ApiLogFilter["ApiCallLoggingFilter\n(전체 요청/응답·요청자 캡처)"] --> AuthFilter["Security / JWT / AdminApiKeyAuthFilter"]
+        AuthFilter --> Controller["Location / Stats / DiagnosticLog / ApiLog V2 Controllers"]
         Controller --> Service["LocationService\n(중복 방지 & Instant 절대시간 정렬)"]
         Controller --> StatsSvc["RegionStatsService & RegionStatsBatchService\n(Jackson Streaming 인덱스 + 비동기 배치)"]
         Controller --> LogSvc["DiagnosticLogService\n(logs/local/{사용자이름}_{userId}/ 원자적 저장)"]
+        ApiLogFilter --> ApiLogSvc["ApiCallLogService\n(logs/api/yyyy-MM-dd.jsonl 저장·마스킹)"]
+        Controller --> ApiLogSvc
         Service --> MySQL[("MySQL DB\n(location & region_visit_stats)")]
         StatsSvc --> MySQL
         TimeHelper["LocationTimeHelper\n(기기 로컬 시각 + timezone_offset)"] -.-> Service
@@ -32,10 +35,10 @@ flowchart TD
 
     subgraph Admin ["관리자 웹 앱 (MootPrint-Admin v1.4.4)"]
         WebPage["Next.js App Router (React 19)"]
-        Proxy["API Routes (/api/locations, /api/stats/regions/*, /api/logs/*)"]
-        SortEngine["locationService.ts & regionStatsService.ts & diagnosticLogService.ts"]
+        Proxy["API Routes (/api/locations, /api/stats/regions/*, /api/logs/*, /api/api-logs/*)"]
+        SortEngine["locationService & regionStatsService & diagnosticLogService & apiCallLogService"]
         MapDisplay["NaverMap / RegionStatsMap (TopoJSON)"]
-        CardDisplay["LocationCard / Stats Sidebar / Logs Table"]
+        CardDisplay["LocationCard / Stats Sidebar / API·Local Logs Tabs"]
 
         WebPage --> Proxy
         Proxy --> Controller
@@ -44,8 +47,8 @@ flowchart TD
         SortEngine --> CardDisplay
     end
 
-    SyncEngine -- "REST API (JSON POST)" --> AuthFilter
-    DiagLog -- "Multipart POST (/api/v2/logs/diagnostic)" --> AuthFilter
+    SyncEngine -- "REST API (JSON POST)" --> ApiLogFilter
+    DiagLog -- "Multipart POST (/api/v2/logs/diagnostic)" --> ApiLogFilter
 ```
 
 ---
@@ -115,6 +118,10 @@ flowchart TD
 - **로컬 진단 로그 저장 및 어드민 다운로드 (`DiagnosticLogService`, `DiagnosticLogV2Controller`, `AdminDiagnosticLogV2Controller`)**:
   - `POST /api/v2/logs/diagnostic`: Bearer JWT로 인증된 사용자의 로컬 진단 로그 파일을 `logs/local/{정제된이름}_{userId}/mootprint_log_yyyy-MM-dd.txt` 경로에 임시 파일 경유 원자적(`ATOMIC_MOVE` / `REPLACE_EXISTING`)으로 저장. (최대 5MB, 경로 이탈·바이너리 차단)
   - `GET /api/v2/admin/logs`, `GET /api/v2/admin/logs/download`, `POST /api/v2/admin/logs/download-batch`: `X-Admin-Api-Key` 인증 기반으로 사용자별 로그 목록 조회(이름 변경 이전 `_{userId}` 폴더 포함), 개별 `.txt` 다운로드, 다건 선택 `.zip` 스트리밍 다운로드를 제공.
+- **서버 API 호출 로그 기록 및 어드민 조회 (`ApiCallLoggingFilter`, `ApiCallLogService`, `AdminApiCallLogV2Controller`)**:
+  - `ApiCallLoggingFilter`가 `Ordered.HIGHEST_PRECEDENCE`로 모든 HTTP API 요청(앱·레거시·어드민 포함)을 캡처하고, `ApiV2SecurityConfig` 내 컨텍스트 캡처 필터로 인증 주체(`USER` JWT `subject` 또는 `ADMIN`)를 식별하여 `logs/api/yyyy-MM-dd.jsonl`에 JSON Lines 형식으로 일별 저장.
+  - 요청자 정보(`requesterType`, `requesterUserId`, `requesterPublicId`, `requesterName`, `clientIp`, `userAgent`), `method`/`endpoint`, 쿼리 파라미터, 요청 바디 요약, HTTP 상태·성공 여부·응답 시간(`durationMs`) 및 실패 시 에러 코드/메시지를 기록하며, 토큰·비밀번호·인증 키는 `[MASKED]` 처리하고 대용량 배열(6건 이상)과 멀티파트 업로드는 메타정보 위주로 요약.
+  - `GET /api/v2/admin/api-logs/dates`, `GET /api/v2/admin/api-logs`, `GET /api/v2/admin/api-logs/download`: `X-Admin-Api-Key` 인증 기반으로 저장된 날짜 목록 조회, 날짜별 내역 검색·필터(`source`/`success`/`method`/`query`/페이징), `.jsonl` 원본 파일 다운로드를 제공.
 
 ---
 
@@ -137,16 +144,17 @@ flowchart TD
   - `formatLocalRecordedTime`: 단말기 로컬 시각의 `HH:mm:ss`를 가감 없이 정확히 표시하며, `+09:00` 이외의 타임존일 경우 `(UTC+8)`, `(UTC+4)` 등 오프셋 라벨을 명시.
 - **위치 목록 카드 (`LocationCard.tsx`)**:
   - 위치 순번, 기록 시각, 위·경도 좌표, 배터리 잔량 및 충전 상태, 네트워크 종류(WiFi/LTE/None)와 연결망 이름 직관적 표시.
-- **CORS 프록시 (`src/app/api/locations/route.ts`, `/api/stats/regions/*`, `/api/logs/*`)**:
+- **CORS 프록시 (`src/app/api/locations/route.ts`, `/api/stats/regions/*`, `/api/logs/*`, `/api/api-logs/*`)**:
   - Next.js 서버 라우트를 통한 백엔드 API 호출로 브라우저 CORS 문제 해결 및 `X-Admin-Api-Key` 헤더 전달.
 - **국내 행정구역 방문 통계 대시보드 (`src/app/stats/page.tsx`, `RegionStatsMap.tsx`)**:
   - Naver Map v3 + TopoJSON(`sido-client.topo.json`, `sigungu-client.topo.json`) 기반 경량 폴리곤 렌더링.
   - 사용자별 기초(시·군·구) / 광역(시·도) 방문 통계 조회, 검색 및 상태 필터 탭(`전체`, `방문`, `경유`, `미방문`) 지원.
   - 정렬 기준(`방문 > 경유 > 미방문`, `체류일 > 체류시간 > 코드`) 적용, 목록 내 순번(`#{num}`) 표시, 조회 시 최상단 정렬 지역 기본 선택.
   - 수동 집계 모드(`최신 로그만 반영`, `방문 규칙으로 재계산`, `처음부터 전체 재집계`) 비동기 실행 및 2초 간격 상태 폴링, `?` 도움말 팝업, 모바일 헤더(`<-` 아이콘 전용 뒤로 가기) 지원.
-- **로컬 진단 로그 관리 (`src/app/logs/page.tsx`, `diagnosticLogService.ts`)**:
-  - `Header`의 `진단 로그` 링크로 진입해 숫자 ID 또는 UUID `publicId`로 사용자의 업로드 로그 목록을 조회.
-  - 개별 `.txt` 다운로드 및 체크박스 다중 선택 기반 `.zip` 일괄 다운로드, `@container` 기반 반응형 테이블 지원.
+- **진단 로그 통합 관리 (`src/app/logs/page.tsx`, `ApiLogsPanel.tsx`, `LocalLogsPanel.tsx`, `apiCallLogService.ts`, `diagnosticLogService.ts`)**:
+  - `Header`의 `진단 로그` 링크로 진입하며 상단 `API 로그` / `로컬 로그` 탭 전환을 제공 (`?userId=...` 파라미터 존재 시 `로컬 로그` 탭 자동 선택).
+  - **API 로그**: 날짜 입력 및 저장된 날짜 파일 선택, 소스(`APP`/`ADMIN`/`LEGACY`/`OTHER`)·결과(`성공`/`실패`)·Method·키워드 필터, 건수 요약 카드, 반응형 테이블 및 페이지네이션, 네이티브 `<dialog>` 상세 보기 모달, `.jsonl` 원본 파일 다운로드를 지원.
+  - **로컬 로그**: 숫자 ID 또는 UUID `publicId` 기반 사용자 업로드 로그 목록 조회, 개별 `.txt` 다운로드 및 체크박스 다중 선택 기반 `.zip` 일괄 다운로드 지원.
   - 전 화면(`Header`, `/stats`, `/logs`)의 사용자 ID 입력칸에 최소 너비와 통일된 플레이스홀더(`사용자 ID 입력`), 1줄 유지 반응형 헤더 및 `지역 통계`·`진단 로그` 그룹 줄바꿈, `/stats`·`/logs` 페이지 드래그 방지(`select-none`)를 적용.
 
 ---
@@ -159,8 +167,10 @@ flowchart TD
   - **매일 00시 로컬 진단 로그 자동 업로드 (`DiagnosticLogUploadScheduler`, `DiagnosticLogUploadWorker`, `DiagnosticLogUploadStore`, `LocationDiagnosticLogger`)**: 매일 로컬 `00:01~00:05` `WorkManager`(`NetworkType.CONNECTED`) 체인으로 전일 및 최근 7일 내 미전송 로그 파일을 `POST /api/v2/logs/diagnostic`으로 업로드. MediaStore(`Downloads/MootPrint/`) 및 앱 외부 `logs/` 폴백 읽기와 `401` 시 JWT 토큰 갱신 재시도를 지원하며, `MainActivity`·`BootReceiver`와 생명주기를 연동
 - **백엔드 서버 (`MootPrint-Server` v1.2.3-SNAPSHOT)**:
   - **진단 로그 저장 및 어드민 다운로드 API (`DiagnosticLogService`, `DiagnosticLogV2Controller`, `AdminDiagnosticLogV2Controller`)**: 인증 사용자별 `logs/local/{정제된이름}_{userId}/` 디렉토리에 원자적 파일 저장(최대 5MB, `413` 예외 처리)을 구현하고, 어드민 목록 조회·개별 `.txt` 다운로드·선택 일자 `.zip` 스트리밍 다운로드 API를 추가
+  - **API 호출 로그 기록 및 어드민 조회 API (`ApiCallLoggingFilter`, `ApiCallLogService`, `AdminApiCallLogV2Controller`)**: 전체 HTTP 요청/응답(요청자 정보, method/endpoint, 마스킹·요약된 파라미터/바디, 상태 코드, 성공 여부, 소요 시간, 오류 정보)을 `logs/api/yyyy-MM-dd.jsonl`에 저장하고, 날짜 목록·필터링 조회·원본 `.jsonl` 다운로드 API를 추가
 - **관리자 웹 (`MootPrint-Admin` v1.4.4)**:
   - **사용자별 진단 로그 관리 페이지 (`/logs`, `/api/logs/*`, `Header.tsx`, `stats/page.tsx`)**: 사용자 ID 검색 기반 로그 목록 조회, 개별 및 다중 선택 ZIP 다운로드 기능을 추가하고, 헤더 반응형 레이아웃(`지역 통계`·`진단 로그` 그룹 줄바꿈, 입력칸 최소 너비, 플레이스홀더 통일) 및 `/stats`·`/logs` 드래그 방지(`select-none`)를 적용
+  - **진단 로그 탭 전환(`API 로그` / `로컬 로그`) 및 API 호출 로그 뷰어 (`ApiLogsPanel.tsx`, `LocalLogsPanel.tsx`, `/api/api-logs/*`)**: `/logs` 페이지에 `API 로그`·`로컬 로그` 전환 탭을 도입하고, 날짜별 API 호출 내역 검색·필터링·상세 `<dialog>` 모달·`.jsonl` 원본 다운로드 기능을 추가
 
 ### v2.4.0 (2026-11-28)
 
