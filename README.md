@@ -78,13 +78,13 @@ flowchart TD
   - 오프라인 상태(비행기 모드 등)에서 수집된 기록이 해외 착륙 후 일괄 전송될 때 동기화 시점의 기기 타임존으로 시간이 왜곡되는 문제를 방지하고, 측정 당시 오프셋 기준 단말기 로컬 시각(`toRecordLocalDateTime`)으로 직렬화 전송.
 - **로컬 저장소 및 마이그레이션**:
   - `LocationDatabase`: Room DB v1 $\rightarrow$ v2 $\rightarrow$ v3 $\rightarrow$ v4 비파괴 마이그레이션(`MIGRATION_1_2`, `MIGRATION_2_3`, `MIGRATION_3_4`) 적용. `ownerKey`(정규화된 이메일 우선으로 v1/레거시 $\leftrightarrow$ v2 간 연속성 보장) 기반 계정별 데이터 격리와 `serverId` + `UNIQUE(ownerKey, serverId)` 인덱스를 추가하고, `LegacyLocationOwnerPolicy`로 기존 미귀속 기록을 업그레이드 후 첫 로그인 계정에 1회 안전 귀속.
-  - **서버 이력 자동 동기화 (`LocationHistorySyncWorker`, `LocationHistorySyncStore`, `LocationHistoryMerger`)**: 로그인·v2 세션 확보·앱 재시작 시 백그라운드 `WorkManager`(`NetworkType.CONNECTED`)가 커서 기반으로 1,000건씩 이력을 Pull하며, `401` 토큰 갱신 재시도, 동기화 중 로그아웃/계정 전환 가드, `±1초` 및 좌표 오차 허용 범위 내 기존 로컬 레코드 무중복 연결, `MapViewModel` 실시간 갱신(`LocationHistorySyncEvents`)을 수행.
-  - **경쟁 조건 없는 로그아웃 정리 (`AuthRepository`, `LocationScheduler`, `AuthSessionWorker`, `DuplicatePreventionHelper`, `ActivityTransitionReceiver`)**: 로그아웃 시 서버 토큰 폐기 요청 전에 로컬 프로필·세션·실행/대기 중인 모든 위치·인증·로그 워커 및 중복 방지·활동 상태를 즉시 정리.
+  - **서버 이력 자동 동기화 (`LocationHistorySyncWorker`, `LocationHistorySyncStore`, `LocationHistoryMerger`)**: 로그인·v2 세션 확보·앱 재시작 시 백그라운드 `WorkManager`(`NetworkType.CONNECTED`, 명시적 로그인 시 `REPLACE`)가 커서 기반으로 1,000건씩 이력을 오름차순 Pull하며, `401` 토큰 갱신 재시도, 중지/취소 시 조기 완료 오판 방지 및 자동 재시도, 동기화 중 로그아웃/계정 전환 가드, `±1초` 및 좌표 오차 허용 범위 내 기존 로컬 레코드 무중복 연결, 동기화 진행 UI(`LocationHistorySyncEvents`) 갱신을 수행.
+  - **경쟁 조건 없는 로그아웃 정리 (`AuthRepository`, `LocationScheduler`, `AuthSessionWorker`, `DuplicatePreventionHelper`, `ActivityTransitionReceiver`)**: 로그아웃 시 서버 토큰 폐기 요청 전에 로컬 프로필·세션·실행/대기 중인 모든 위치·인증·로그·동기화 워커 및 중복 방지·활동 상태를 즉시 정리.
   - `DuplicatePreventionHelper`: SharedPreferences 기반 메모리 캐싱으로 중복 검사 시 DB 부하 제거.
 - **사용자 인터페이스 (UI)**:
-  - `MapActivity`: Naver Map(기본) 및 Google Maps 듀얼 렌더러 지원, 날짜별 궤적 조회, 시간 및 UTC 타임존 라벨 표기.
+  - `MapActivity`: Naver Map(기본) 및 Google Maps 듀얼 렌더러 지원, 날짜별 궤적 조회, 시간 및 UTC 타임존 라벨 표기, 서버 이력 동기화 중 상단 `LinearProgressIndicator` 및 미도착 날짜 `"동기화 중…"` 상태 표시.
   - `StatsActivity`: 국내 행정구역(기초 시·군·구 / 광역 시·도) 방문 통계 지도, 정복률 및 최근 업데이트 시각 요약, `NAVER | OpenStreetMap` 상단 범례 배치, `상세 목록` 버튼 기반 PC형 상세 카드·검색·상태 필터(`전체`/`방문`/`경유`/`미방문`)·정렬 순번(`#{num}`) 목록 및 상세 BottomSheet 제공.
-  - `MainActivity`: Google Drive 내 `mootprint-<버전>-release.apk`만 비교하여 최신 버전 여부를 확인.
+  - `MainActivity`: 서버 이력 동기화 중 사용자 카드 내 실시간 누적 건수 및 1회성 시작/완료 토스트 표시, Google Drive 내 `mootprint-<버전>-release.apk`만 비교하여 최신 버전 여부를 확인.
 - **진단 및 안정성 도구**:
   - `LocationDiagnosticLogger`: 별도 권한 없이 `Downloads/MootPrint`에 7일 보존 주기로 판정 및 수집 사유를 기록 (개인정보 보호를 위해 위·경도 좌표는 제외).
   - `DiagnosticLogUploadWorker` / `DiagnosticLogUploadScheduler` / `DiagnosticLogUploadStore`: 매일 `00:01~00:05` `WorkManager`(`NetworkType.CONNECTED`) 체인으로 전일 및 최근 7일 미전송 로그 파일을 `/api/v2/logs/diagnostic`에 자동 업로드하고, `401` 시 JWT 갱신 재시도 및 지수 백오프 재시도를 수행.
@@ -170,7 +170,7 @@ flowchart TD
 - **Android 앱 (`MootPrint` v2.5.0)**:
   - **계정별 로컬 DB 격리 및 로그아웃 정리 (`LocationDatabase`, `LocationDao`, `LocationRepository`, `LegacyLocationOwnerPolicy`, `AuthRepository`, `UserProfile`, `UserPreferences`)**: Room DB v4 비파괴 마이그레이션(`MIGRATION_3_4`)으로 `ownerKey` 컬럼·인덱스를 도입해 다중 계정 간 로컬 기록 노출 및 타 계정 오업로드를 차단하고, `LegacyLocationOwnerPolicy`로 v1/v2/v3 기존 기록을 첫 로그인 계정에 1회 안전 귀속. 로그아웃 시 로컬 프로필·세션 및 대기 중인 위치/인증/로그 워커와 중복 방지·활동 상태를 서버 요청 전에 즉시 정리하고, `UserPreferences` 계정 전환 시 잔여 식별자 누수를 차단
   - **배터리 최적화 해제 팝업 복원 (`MainActivity`)**: 전경·백그라운드·신체 활동 권한 이후 단계로 배터리 최적화 해제 안내 및 시스템 `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` 다이얼로그를 연결하고, 거부 시 앱 설정 폴백(`SettingsReturnTarget.BATTERY_OPTIMIZATION`) 및 대화형 v2 재인증 순서를 조율
-  - **서버 위치 이력 커서 Pull 및 무중복 병합 (`LocationHistorySyncWorker`, `LocationHistorySyncStore`, `LocationHistoryMerger`, `MapViewModel`)**: 로그인·v2 세션 복구·앱 시작 시 백그라운드 `WorkManager`로 1,000건씩 서버 이력을 Pull해 `serverId`(`UNIQUE(ownerKey, serverId)`) 및 기존 로컬 기록 연결(`±1초`·좌표 허용 오차)로 중복 없이 병합하고, 401 토큰 갱신 재시도·중간 로그아웃/계정 전환 가드·지도 화면 실시간 갱신(`LocationHistorySyncEvents`)을 적용
+  - **서버 위치 이력 커서 Pull, 무중복 병합 및 동기화 진행 UI (`LocationHistorySyncWorker`, `LocationHistorySyncStore`, `LocationHistoryMerger`, `MainActivity`, `MapActivity`, `MapViewModel`)**: 로그인·v2 세션 복구·앱 시작 시 백그라운드 `WorkManager`(명시적 로그인 시 `REPLACE`)로 1,000건씩 서버 이력을 오름차순 Pull해 `serverId`(`UNIQUE(ownerKey, serverId)`) 및 기존 로컬 기록 연결(`±1초`·좌표 허용 오차)로 중복 없이 병합하고, 401 토큰 갱신 재시도·중지/취소 재시도 보호·중간 로그아웃/계정 전환 가드를 적용. 동기화 진행 시 `MainActivity` 사용자 카드 내 실시간 진행 건수·1회성 시작/완료 토스트와 `MapActivity` 상단 `LinearProgressIndicator`·`"동기화 중…"` 안내 및 실시간 지도 갱신을 제공
 - **백엔드 서버 (`MootPrint-Server` v1.2.4-SNAPSHOT)**:
   - **커서 기반 위치 동기화 API (`LocationV2Controller`, `LocationService`, `LocationRepository`, `LocationSyncDtos`, `ApiCallLoggingFilter`)**: `GET /api/v2/locations/sync?afterId={id}&limit={size}` 엔드포인트를 추가해 `ROLE_USER` JWT 기반 본인 위치 기록을 최대 1,000건 단위 키셋 페이지네이션으로 제공하고, `ApiCallLoggingFilter`에서 해당 경로의 응답 메모리 버퍼링을 제외
 
