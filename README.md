@@ -12,18 +12,18 @@ MootPrint는 사용자의 이동 경로와 상태(배터리, 충전 여부, 네�
 
 ```mermaid
 flowchart TD
-    subgraph Client ["Android 모바일 클라이언트 (MootPrint v2.4.0)"]
+    subgraph Client ["Android 모바일 클라이언트 (MootPrint v2.5.0)"]
         Sensors["GPS / Network / Activity Recognition"] --> Tracker["HybridLocationManager\n(15분 정시 무조건 + 5분 조건부)"]
-        Tracker --> RoomDB["Room Database v3\n(오프라인 버퍼, timezoneOffset 포함)"]
-        RoomDB --> SyncEngine["LocationRepository\n(단건 및 Batch 동기화)"]
+        Tracker --> RoomDB["Room Database v4\n(ownerKey 격리, serverId 유니크, timezoneOffset)"]
+        RoomDB --> SyncEngine["LocationRepository & LocationHistorySyncWorker\n(업로드 + 커서 기반 이력 Pull)"]
         DiagLog["LocationDiagnosticLogger & UploadWorker\n(일일 00시 로그 업로드 + 7일 보충 전송)"]
         UI_App["MapActivity / StatsActivity\n(Naver Map / Google Maps)"]
     end
 
-    subgraph Server ["백엔드 서버 (MootPrint-Server v1.2.3-SNAPSHOT)"]
+    subgraph Server ["백엔드 서버 (MootPrint-Server v1.2.4-SNAPSHOT)"]
         ApiLogFilter["ApiCallLoggingFilter\n(전체 요청/응답·요청자 캡처)"] --> AuthFilter["Security / JWT / AdminApiKeyAuthFilter"]
         AuthFilter --> Controller["Location / Stats / DiagnosticLog / ApiLog V2 Controllers"]
-        Controller --> Service["LocationService\n(중복 방지 & Instant 절대시간 정렬)"]
+        Controller --> Service["LocationService\n(중복 방지, Instant 정렬, 커서 동기화)"]
         Controller --> StatsSvc["RegionStatsService & RegionStatsBatchService\n(Jackson Streaming 인덱스 + 비동기 배치)"]
         Controller --> LogSvc["DiagnosticLogService\n(logs/local/{사용자이름}_{userId}/ 원자적 저장)"]
         ApiLogFilter --> ApiLogSvc["ApiCallLogService\n(logs/api/yyyy-MM-dd.jsonl 저장·마스킹)"]
@@ -47,7 +47,7 @@ flowchart TD
         SortEngine --> CardDisplay
     end
 
-    SyncEngine -- "REST API (JSON POST)" --> ApiLogFilter
+    SyncEngine -- "REST API (POST / GET /api/v2/locations/sync)" --> ApiLogFilter
     DiagLog -- "Multipart POST (/api/v2/logs/diagnostic)" --> ApiLogFilter
 ```
 
@@ -57,7 +57,7 @@ flowchart TD
 
 사용자의 일상 이동 경로를 배터리 소모를 최소화하면서 누락 없이 정밀 수집하는 모바일 클라이언트입니다.
 
-- **버전**: `2.4.0` (`versionCode 18`)
+- **버전**: `2.5.0` (`versionCode 20`)
 - **타깃 SDK**: Android SDK 36 (Min SDK 26)
 
 ### 1.1 핵심 기능 및 추적 메커니즘
@@ -72,11 +72,14 @@ flowchart TD
   - `TrackingWatchdogWorker`: 15분 주기로 알람 체인 생존 상태를 감시하고 끊김 발생 시 자동 복구.
   - `BootReceiver`: 로그인 사용자에 한해 부팅 완료(`BOOT_COMPLETED`), Exact Alarm 권한 변경, 앱 업데이트(`MY_PACKAGE_REPLACED`) 시 추적 체인 자동 승계 및 복구.
   - `LocationTrackingService`: 포그라운드 알림 유지 및 적응형(정지 5분 / 이동 1분 / 저전력 10분) 위치 보조 수집.
+  - **배터리 최적화 해제 권한 플로우 (`MainActivity`)**: 전경 위치·백그라운드 위치·신체 활동 권한 이후 단계로 배터리 최적화 해제 여부를 점검해 안내 다이얼로그 및 시스템 `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` 팝업을 호출하고, 거부 시 앱 설정 폴백(`SettingsReturnTarget.BATTERY_OPTIMIZATION`) 및 대화형 v2 재인증 순서를 조율.
 - **해외 타임존 이동 및 오프라인 일괄 전송 정렬 보호**:
   - `TimezoneOffsetUtils`: 측정 시점의 타임존 오프셋(`timezoneOffset`)을 캡처하여 보관.
   - 오프라인 상태(비행기 모드 등)에서 수집된 기록이 해외 착륙 후 일괄 전송될 때 동기화 시점의 기기 타임존으로 시간이 왜곡되는 문제를 방지하고, 측정 당시 오프셋 기준 단말기 로컬 시각(`toRecordLocalDateTime`)으로 직렬화 전송.
 - **로컬 저장소 및 마이그레이션**:
-  - `LocationDatabase`: Room DB v1 $\rightarrow$ v2 $\rightarrow$ v3 비파괴 마이그레이션(`MIGRATION_1_2`, `MIGRATION_2_3`) 적용. 구버전 및 미동기화 오프라인 레코드를 파괴하지 않고 누락 컬럼과 `timezoneOffset` 컬럼을 안전하게 추가.
+  - `LocationDatabase`: Room DB v1 $\rightarrow$ v2 $\rightarrow$ v3 $\rightarrow$ v4 비파괴 마이그레이션(`MIGRATION_1_2`, `MIGRATION_2_3`, `MIGRATION_3_4`) 적용. `ownerKey`(정규화된 이메일 우선으로 v1/레거시 $\leftrightarrow$ v2 간 연속성 보장) 기반 계정별 데이터 격리와 `serverId` + `UNIQUE(ownerKey, serverId)` 인덱스를 추가하고, `LegacyLocationOwnerPolicy`로 기존 미귀속 기록을 업그레이드 후 첫 로그인 계정에 1회 안전 귀속.
+  - **서버 이력 자동 동기화 (`LocationHistorySyncWorker`, `LocationHistorySyncStore`, `LocationHistoryMerger`)**: 로그인·v2 세션 확보·앱 재시작 시 백그라운드 `WorkManager`(`NetworkType.CONNECTED`)가 커서 기반으로 1,000건씩 이력을 Pull하며, `401` 토큰 갱신 재시도, 동기화 중 로그아웃/계정 전환 가드, `±1초` 및 좌표 오차 허용 범위 내 기존 로컬 레코드 무중복 연결, `MapViewModel` 실시간 갱신(`LocationHistorySyncEvents`)을 수행.
+  - **경쟁 조건 없는 로그아웃 정리 (`AuthRepository`, `LocationScheduler`, `AuthSessionWorker`, `DuplicatePreventionHelper`, `ActivityTransitionReceiver`)**: 로그아웃 시 서버 토큰 폐기 요청 전에 로컬 프로필·세션·실행/대기 중인 모든 위치·인증·로그 워커 및 중복 방지·활동 상태를 즉시 정리.
   - `DuplicatePreventionHelper`: SharedPreferences 기반 메모리 캐싱으로 중복 검사 시 DB 부하 제거.
 - **사용자 인터페이스 (UI)**:
   - `MapActivity`: Naver Map(기본) 및 Google Maps 듀얼 렌더러 지원, 날짜별 궤적 조회, 시간 및 UTC 타임존 라벨 표기.
@@ -92,14 +95,15 @@ flowchart TD
 
 모바일 클라이언트로부터 실시간 및 배치 위치 데이터를 수신하고 무결성을 검증하여 영구 보관하며, 관리자 및 클라이언트의 조회를 담당합니다.
 
-- **버전**: `1.2.3-SNAPSHOT`
+- **버전**: `1.2.4-SNAPSHOT`
 - **기술 스택**: Spring Boot 3.4.1, Kotlin, Spring Data JPA, MySQL 8.0+, Spring Security
 
 ### 2.1 핵심 기능 및 아키텍처
 
-- **위치 데이터 수신 API**:
+- **위치 데이터 수신 및 이력 동기화 API**:
   - 단건 저장: `LocationSaveRequest`
   - 일괄(Batch) 저장: `LocationBatchRequest`
+  - **커서 기반 이력 동기화 (`LocationV2Controller`, `LocationService`, `LocationRepository`, `LocationSyncDtos`)**: `GET /api/v2/locations/sync?afterId={id}&limit={size}`를 통해 `ROLE_USER` JWT 소유자의 위치 기록을 ID 오름차순 키셋 페이지네이션(최대 1,000건)으로 반환하며, `recordedAtEpochMs`·`nextAfterId`·`hasMore`를 함께 제공.
 - **중복 방지 메커니즘**:
   - 일괄 전송 패킷 내부의 중복(`distinctBy { Triple(recordedAt, latitude, longitude) }`) 제거.
   - DB 레벨 중복 체크: `existsByUserAndRecordedAtAndLatitudeAndLongitude`를 통해 멱등성 보장.
@@ -119,7 +123,7 @@ flowchart TD
   - `POST /api/v2/logs/diagnostic`: Bearer JWT로 인증된 사용자의 로컬 진단 로그 파일을 `logs/local/{정제된이름}_{userId}/mootprint_log_yyyy-MM-dd.txt` 경로에 임시 파일 경유 원자적(`ATOMIC_MOVE` / `REPLACE_EXISTING`)으로 저장. (최대 5MB, 경로 이탈·바이너리 차단)
   - `GET /api/v2/admin/logs`, `GET /api/v2/admin/logs/download`, `POST /api/v2/admin/logs/download-batch`: `X-Admin-Api-Key` 인증 기반으로 사용자별 로그 목록 조회(이름 변경 이전 `_{userId}` 폴더 포함), 개별 `.txt` 다운로드, 다건 선택 `.zip` 스트리밍 다운로드를 제공.
 - **서버 API 호출 로그 기록 및 어드민 조회 (`ApiCallLoggingFilter`, `ApiCallLogService`, `AdminApiCallLogV2Controller`)**:
-  - `ApiCallLoggingFilter`가 `Ordered.HIGHEST_PRECEDENCE`로 모든 HTTP API 요청(앱·레거시·어드민 포함)을 캡처하고, `ApiV2SecurityConfig` 내 컨텍스트 캡처 필터로 인증 주체(`USER` JWT `subject` 또는 `ADMIN`)를 식별하여 `logs/api/yyyy-MM-dd.jsonl`에 JSON Lines 형식으로 일별 저장.
+  - `ApiCallLoggingFilter`가 `Ordered.HIGHEST_PRECEDENCE`로 모든 HTTP API 요청(앱·레거시·어드민 포함)을 캡처하고, `ApiV2SecurityConfig` 내 컨텍스트 캡처 필터로 인증 주체(`USER` JWT `subject` 또는 `ADMIN`)를 식별하여 `logs/api/yyyy-MM-dd.jsonl`에 JSON Lines 형식으로 일별 저장 (`/api/v2/locations/sync` 대량 동기화 응답은 힙 메모리 보호를 위해 `ContentCachingResponseWrapper` 버퍼링을 우회).
   - 요청자 정보(`requesterType`, `requesterUserId`, `requesterPublicId`, `requesterName`, `clientIp`, `userAgent`), `method`/`endpoint`, 쿼리 파라미터, 요청 바디 요약, HTTP 상태·성공 여부·응답 시간(`durationMs`) 및 실패 시 에러 코드/메시지를 기록하며, 토큰·비밀번호·인증 키는 `[MASKED]` 처리하고 대용량 배열(6건 이상)과 멀티파트 업로드는 메타정보 위주로 요약.
   - `GET /api/v2/admin/api-logs/dates`, `GET /api/v2/admin/api-logs`, `GET /api/v2/admin/api-logs/download`: `X-Admin-Api-Key` 인증 기반으로 저장된 날짜 목록 조회, 날짜별 내역 검색·필터(`source`/`success`/`method`/`query`/페이징), `.jsonl` 원본 파일 다운로드를 제공.
 
@@ -160,6 +164,15 @@ flowchart TD
 ---
 
 ## 📋 4. 주요 변경 이력 (Version History)
+
+### v2.5.0 / v1.2.4-SNAPSHOT (2026-11-29)
+
+- **Android 앱 (`MootPrint` v2.5.0)**:
+  - **계정별 로컬 DB 격리 및 로그아웃 정리 (`LocationDatabase`, `LocationDao`, `LocationRepository`, `LegacyLocationOwnerPolicy`, `AuthRepository`, `UserProfile`, `UserPreferences`)**: Room DB v4 비파괴 마이그레이션(`MIGRATION_3_4`)으로 `ownerKey` 컬럼·인덱스를 도입해 다중 계정 간 로컬 기록 노출 및 타 계정 오업로드를 차단하고, `LegacyLocationOwnerPolicy`로 v1/v2/v3 기존 기록을 첫 로그인 계정에 1회 안전 귀속. 로그아웃 시 로컬 프로필·세션 및 대기 중인 위치/인증/로그 워커와 중복 방지·활동 상태를 서버 요청 전에 즉시 정리하고, `UserPreferences` 계정 전환 시 잔여 식별자 누수를 차단
+  - **배터리 최적화 해제 팝업 복원 (`MainActivity`)**: 전경·백그라운드·신체 활동 권한 이후 단계로 배터리 최적화 해제 안내 및 시스템 `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` 다이얼로그를 연결하고, 거부 시 앱 설정 폴백(`SettingsReturnTarget.BATTERY_OPTIMIZATION`) 및 대화형 v2 재인증 순서를 조율
+  - **서버 위치 이력 커서 Pull 및 무중복 병합 (`LocationHistorySyncWorker`, `LocationHistorySyncStore`, `LocationHistoryMerger`, `MapViewModel`)**: 로그인·v2 세션 복구·앱 시작 시 백그라운드 `WorkManager`로 1,000건씩 서버 이력을 Pull해 `serverId`(`UNIQUE(ownerKey, serverId)`) 및 기존 로컬 기록 연결(`±1초`·좌표 허용 오차)로 중복 없이 병합하고, 401 토큰 갱신 재시도·중간 로그아웃/계정 전환 가드·지도 화면 실시간 갱신(`LocationHistorySyncEvents`)을 적용
+- **백엔드 서버 (`MootPrint-Server` v1.2.4-SNAPSHOT)**:
+  - **커서 기반 위치 동기화 API (`LocationV2Controller`, `LocationService`, `LocationRepository`, `LocationSyncDtos`, `ApiCallLoggingFilter`)**: `GET /api/v2/locations/sync?afterId={id}&limit={size}` 엔드포인트를 추가해 `ROLE_USER` JWT 기반 본인 위치 기록을 최대 1,000건 단위 키셋 페이지네이션으로 제공하고, `ApiCallLoggingFilter`에서 해당 경로의 응답 메모리 버퍼링을 제외
 
 ### v1.2.3-SNAPSHOT / v1.4.4 (2026-11-29)
 
