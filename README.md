@@ -20,7 +20,7 @@ flowchart TD
         UI_App["MapActivity / StatsActivity\n(Naver Map / Google Maps)"]
     end
 
-    subgraph Server ["백엔드 서버 (MootPrint-Server v1.2.2-SNAPSHOT)"]
+    subgraph Server ["백엔드 서버 (MootPrint-Server v1.2.3-SNAPSHOT)"]
         AuthFilter["Security / JWT / AdminApiKeyAuthFilter"] --> Controller["Location / Stats / DiagnosticLog V2 Controllers"]
         Controller --> Service["LocationService\n(중복 방지 & Instant 절대시간 정렬)"]
         Controller --> StatsSvc["RegionStatsService & RegionStatsBatchService\n(Jackson Streaming 인덱스 + 비동기 배치)"]
@@ -30,7 +30,7 @@ flowchart TD
         TimeHelper["LocationTimeHelper\n(기기 로컬 시각 + timezone_offset)"] -.-> Service
     end
 
-    subgraph Admin ["관리자 웹 앱 (MootPrint-Admin v1.4.3)"]
+    subgraph Admin ["관리자 웹 앱 (MootPrint-Admin v1.4.4)"]
         WebPage["Next.js App Router (React 19)"]
         Proxy["API Routes (/api/locations, /api/stats/regions/*, /api/logs/*)"]
         SortEngine["locationService.ts & regionStatsService.ts & diagnosticLogService.ts"]
@@ -89,7 +89,7 @@ flowchart TD
 
 모바일 클라이언트로부터 실시간 및 배치 위치 데이터를 수신하고 무결성을 검증하여 영구 보관하며, 관리자 및 클라이언트의 조회를 담당합니다.
 
-- **버전**: `1.2.2-SNAPSHOT`
+- **버전**: `1.2.3-SNAPSHOT`
 - **기술 스택**: Spring Boot 3.4.1, Kotlin, Spring Data JPA, MySQL 8.0+, Spring Security
 
 ### 2.1 핵심 기능 및 아키텍처
@@ -122,7 +122,7 @@ flowchart TD
 
 저장된 위치 로그를 날짜별로 검색하고 시간순 이동 궤적과 상세 디바이스 상태를 시각적으로 분석하는 관리자 웹 애플리케이션입니다.
 
-- **버전**: `1.4.3`
+- **버전**: `1.4.4`
 - **기술 스택**: Next.js 15.5.7 (App Router), React 19, TypeScript, Tailwind CSS 4, Naver Maps API v3, TopoJSON Client, Axios, Lucide React
 
 ### 3.1 핵심 기능 및 UI/UX
@@ -147,20 +147,20 @@ flowchart TD
 - **로컬 진단 로그 관리 (`src/app/logs/page.tsx`, `diagnosticLogService.ts`)**:
   - `Header`의 `진단 로그` 링크로 진입해 숫자 ID 또는 UUID `publicId`로 사용자의 업로드 로그 목록을 조회.
   - 개별 `.txt` 다운로드 및 체크박스 다중 선택 기반 `.zip` 일괄 다운로드, `@container` 기반 반응형 테이블 지원.
-  - 전 화면(`Header`, `/stats`, `/logs`)의 사용자 ID 입력칸에 최소 너비(`min-w-[160px]`)와 통일된 플레이스홀더(`사용자 ID 입력`)를 적용해 좁은 화면에서의 입력 불가 현상을 방지.
+  - 전 화면(`Header`, `/stats`, `/logs`)의 사용자 ID 입력칸에 최소 너비와 통일된 플레이스홀더(`사용자 ID 입력`), 1줄 유지 반응형 헤더 및 `지역 통계`·`진단 로그` 그룹 줄바꿈, `/stats`·`/logs` 페이지 드래그 방지(`select-none`)를 적용.
 
 ---
 
 ## 📋 4. 주요 변경 이력 (Version History)
 
-### 2026-11-29 (로컬 진단 로그 서버 전송 및 어드민 다운로드)
+### v1.2.3-SNAPSHOT / v1.4.4 (2026-11-29)
 
 - **Android 앱 (`MootPrint` - `feature/diagnostic-log-upload`)**:
   - **매일 00시 로컬 진단 로그 자동 업로드 (`DiagnosticLogUploadScheduler`, `DiagnosticLogUploadWorker`, `DiagnosticLogUploadStore`, `LocationDiagnosticLogger`)**: 매일 로컬 `00:01~00:05` `WorkManager`(`NetworkType.CONNECTED`) 체인으로 전일 및 최근 7일 내 미전송 로그 파일을 `POST /api/v2/logs/diagnostic`으로 업로드. MediaStore(`Downloads/MootPrint/`) 및 앱 외부 `logs/` 폴백 읽기와 `401` 시 JWT 토큰 갱신 재시도를 지원하며, `MainActivity`·`BootReceiver`와 생명주기를 연동
-- **백엔드 서버 (`MootPrint-Server` - `main`)**:
+- **백엔드 서버 (`MootPrint-Server` v1.2.3-SNAPSHOT)**:
   - **진단 로그 저장 및 어드민 다운로드 API (`DiagnosticLogService`, `DiagnosticLogV2Controller`, `AdminDiagnosticLogV2Controller`)**: 인증 사용자별 `logs/local/{정제된이름}_{userId}/` 디렉토리에 원자적 파일 저장(최대 5MB, `413` 예외 처리)을 구현하고, 어드민 목록 조회·개별 `.txt` 다운로드·선택 일자 `.zip` 스트리밍 다운로드 API를 추가
-- **관리자 웹 (`MootPrint-Admin` - `main`)**:
-  - **사용자별 진단 로그 관리 페이지 (`/logs`, `/api/logs/*`, `Header.tsx`, `stats/page.tsx`)**: 사용자 ID 검색 기반 로그 목록 조회, 개별 및 다중 선택 ZIP 다운로드 기능을 추가하고, 전체 화면의 사용자 ID 입력칸 최소 너비(`min-w-[160px]`) 및 플레이스홀더(`사용자 ID 입력`)를 통일
+- **관리자 웹 (`MootPrint-Admin` v1.4.4)**:
+  - **사용자별 진단 로그 관리 페이지 (`/logs`, `/api/logs/*`, `Header.tsx`, `stats/page.tsx`)**: 사용자 ID 검색 기반 로그 목록 조회, 개별 및 다중 선택 ZIP 다운로드 기능을 추가하고, 헤더 반응형 레이아웃(`지역 통계`·`진단 로그` 그룹 줄바꿈, 입력칸 최소 너비, 플레이스홀더 통일) 및 `/stats`·`/logs` 드래그 방지(`select-none`)를 적용
 
 ### v2.4.0 (2026-11-28)
 
