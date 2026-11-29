@@ -16,13 +16,15 @@ flowchart TD
         Sensors["GPS / Network / Activity Recognition"] --> Tracker["HybridLocationManager\n(15분 정시 무조건 + 5분 조건부)"]
         Tracker --> RoomDB["Room Database v3\n(오프라인 버퍼, timezoneOffset 포함)"]
         RoomDB --> SyncEngine["LocationRepository\n(단건 및 Batch 동기화)"]
+        DiagLog["LocationDiagnosticLogger & UploadWorker\n(일일 00시 로그 업로드 + 7일 보충 전송)"]
         UI_App["MapActivity / StatsActivity\n(Naver Map / Google Maps)"]
     end
 
     subgraph Server ["백엔드 서버 (MootPrint-Server v1.2.2-SNAPSHOT)"]
-        AuthFilter["Security / JWT / AdminApiKeyAuthFilter"] --> Controller["Location / Stats V2 Controllers"]
+        AuthFilter["Security / JWT / AdminApiKeyAuthFilter"] --> Controller["Location / Stats / DiagnosticLog V2 Controllers"]
         Controller --> Service["LocationService\n(중복 방지 & Instant 절대시간 정렬)"]
         Controller --> StatsSvc["RegionStatsService & RegionStatsBatchService\n(Jackson Streaming 인덱스 + 비동기 배치)"]
+        Controller --> LogSvc["DiagnosticLogService\n(logs/local/{사용자이름}_{userId}/ 원자적 저장)"]
         Service --> MySQL[("MySQL DB\n(location & region_visit_stats)")]
         StatsSvc --> MySQL
         TimeHelper["LocationTimeHelper\n(기기 로컬 시각 + timezone_offset)"] -.-> Service
@@ -30,10 +32,10 @@ flowchart TD
 
     subgraph Admin ["관리자 웹 앱 (MootPrint-Admin v1.4.3)"]
         WebPage["Next.js App Router (React 19)"]
-        Proxy["API Routes (/api/locations, /api/stats/regions/*)"]
-        SortEngine["locationService.ts & regionStatsService.ts"]
+        Proxy["API Routes (/api/locations, /api/stats/regions/*, /api/logs/*)"]
+        SortEngine["locationService.ts & regionStatsService.ts & diagnosticLogService.ts"]
         MapDisplay["NaverMap / RegionStatsMap (TopoJSON)"]
-        CardDisplay["LocationCard / Stats Sidebar (#num 순번 & 상태 뱃지)"]
+        CardDisplay["LocationCard / Stats Sidebar / Logs Table"]
 
         WebPage --> Proxy
         Proxy --> Controller
@@ -43,6 +45,7 @@ flowchart TD
     end
 
     SyncEngine -- "REST API (JSON POST)" --> AuthFilter
+    DiagLog -- "Multipart POST (/api/v2/logs/diagnostic)" --> AuthFilter
 ```
 
 ---
@@ -78,6 +81,7 @@ flowchart TD
   - `MainActivity`: Google Drive 내 `mootprint-<버전>-release.apk`만 비교하여 최신 버전 여부를 확인.
 - **진단 및 안정성 도구**:
   - `LocationDiagnosticLogger`: 별도 권한 없이 `Downloads/MootPrint`에 7일 보존 주기로 판정 및 수집 사유를 기록 (개인정보 보호를 위해 위·경도 좌표는 제외).
+  - `DiagnosticLogUploadWorker` / `DiagnosticLogUploadScheduler` / `DiagnosticLogUploadStore`: 매일 `00:01~00:05` `WorkManager`(`NetworkType.CONNECTED`) 체인으로 전일 및 최근 7일 미전송 로그 파일을 `/api/v2/logs/diagnostic`에 자동 업로드하고, `401` 시 JWT 갱신 재시도 및 지수 백오프 재시도를 수행.
 
 ---
 
@@ -108,6 +112,9 @@ flowchart TD
   - `RegionSpatialIndex`: `sigungu-backend.geo.json` 로딩 시 Jackson Streaming API(`JsonParser`)로 Feature 단위 파싱을 수행하여 제한된 JVM 힙 메모리(240MiB)에서도 `OutOfMemoryError` 없이 공간 인덱스를 구축.
   - `RegionSessionAnalyzer` / `RegionStatsService`: 위치 로그의 시·군·구 및 시·도 단위 방문(`VISITED`)·경유(`PASSED`)·미방문(`NONE`) 판정 및 체류일·누적 체류 시간 집계.
   - `RegionStatsBatchService` / `RegionStatsScheduler`: 매일 새벽 3시 자동 증분 집계 및 관리자 수동 집계(`INCREMENTAL`, `FULL_REAGGREGATE`, `FULL_REMAP`) 지원. 수동 집계는 비동기 실행(`202 Accepted`) 후 작업 상태를 조회.
+- **로컬 진단 로그 저장 및 어드민 다운로드 (`DiagnosticLogService`, `DiagnosticLogV2Controller`, `AdminDiagnosticLogV2Controller`)**:
+  - `POST /api/v2/logs/diagnostic`: Bearer JWT로 인증된 사용자의 로컬 진단 로그 파일을 `logs/local/{정제된이름}_{userId}/mootprint_log_yyyy-MM-dd.txt` 경로에 임시 파일 경유 원자적(`ATOMIC_MOVE` / `REPLACE_EXISTING`)으로 저장. (최대 5MB, 경로 이탈·바이너리 차단)
+  - `GET /api/v2/admin/logs`, `GET /api/v2/admin/logs/download`, `POST /api/v2/admin/logs/download-batch`: `X-Admin-Api-Key` 인증 기반으로 사용자별 로그 목록 조회(이름 변경 이전 `_{userId}` 폴더 포함), 개별 `.txt` 다운로드, 다건 선택 `.zip` 스트리밍 다운로드를 제공.
 
 ---
 
@@ -130,17 +137,30 @@ flowchart TD
   - `formatLocalRecordedTime`: 단말기 로컬 시각의 `HH:mm:ss`를 가감 없이 정확히 표시하며, `+09:00` 이외의 타임존일 경우 `(UTC+8)`, `(UTC+4)` 등 오프셋 라벨을 명시.
 - **위치 목록 카드 (`LocationCard.tsx`)**:
   - 위치 순번, 기록 시각, 위·경도 좌표, 배터리 잔량 및 충전 상태, 네트워크 종류(WiFi/LTE/None)와 연결망 이름 직관적 표시.
-- **CORS 프록시 (`src/app/api/locations/route.ts`, `/api/stats/regions/*`)**:
+- **CORS 프록시 (`src/app/api/locations/route.ts`, `/api/stats/regions/*`, `/api/logs/*`)**:
   - Next.js 서버 라우트를 통한 백엔드 API 호출로 브라우저 CORS 문제 해결 및 `X-Admin-Api-Key` 헤더 전달.
 - **국내 행정구역 방문 통계 대시보드 (`src/app/stats/page.tsx`, `RegionStatsMap.tsx`)**:
   - Naver Map v3 + TopoJSON(`sido-client.topo.json`, `sigungu-client.topo.json`) 기반 경량 폴리곤 렌더링.
   - 사용자별 기초(시·군·구) / 광역(시·도) 방문 통계 조회, 검색 및 상태 필터 탭(`전체`, `방문`, `경유`, `미방문`) 지원.
   - 정렬 기준(`방문 > 경유 > 미방문`, `체류일 > 체류시간 > 코드`) 적용, 목록 내 순번(`#{num}`) 표시, 조회 시 최상단 정렬 지역 기본 선택.
   - 수동 집계 모드(`최신 로그만 반영`, `방문 규칙으로 재계산`, `처음부터 전체 재집계`) 비동기 실행 및 2초 간격 상태 폴링, `?` 도움말 팝업, 모바일 헤더(`<-` 아이콘 전용 뒤로 가기) 지원.
+- **로컬 진단 로그 관리 (`src/app/logs/page.tsx`, `diagnosticLogService.ts`)**:
+  - `Header`의 `진단 로그` 링크로 진입해 숫자 ID 또는 UUID `publicId`로 사용자의 업로드 로그 목록을 조회.
+  - 개별 `.txt` 다운로드 및 체크박스 다중 선택 기반 `.zip` 일괄 다운로드, `@container` 기반 반응형 테이블 지원.
+  - 전 화면(`Header`, `/stats`, `/logs`)의 사용자 ID 입력칸에 최소 너비(`min-w-[160px]`)와 통일된 플레이스홀더(`사용자 ID 입력`)를 적용해 좁은 화면에서의 입력 불가 현상을 방지.
 
 ---
 
 ## 📋 4. 주요 변경 이력 (Version History)
+
+### 2026-11-29 (로컬 진단 로그 서버 전송 및 어드민 다운로드)
+
+- **Android 앱 (`MootPrint` - `feature/diagnostic-log-upload`)**:
+  - **매일 00시 로컬 진단 로그 자동 업로드 (`DiagnosticLogUploadScheduler`, `DiagnosticLogUploadWorker`, `DiagnosticLogUploadStore`, `LocationDiagnosticLogger`)**: 매일 로컬 `00:01~00:05` `WorkManager`(`NetworkType.CONNECTED`) 체인으로 전일 및 최근 7일 내 미전송 로그 파일을 `POST /api/v2/logs/diagnostic`으로 업로드. MediaStore(`Downloads/MootPrint/`) 및 앱 외부 `logs/` 폴백 읽기와 `401` 시 JWT 토큰 갱신 재시도를 지원하며, `MainActivity`·`BootReceiver`와 생명주기를 연동
+- **백엔드 서버 (`MootPrint-Server` - `main`)**:
+  - **진단 로그 저장 및 어드민 다운로드 API (`DiagnosticLogService`, `DiagnosticLogV2Controller`, `AdminDiagnosticLogV2Controller`)**: 인증 사용자별 `logs/local/{정제된이름}_{userId}/` 디렉토리에 원자적 파일 저장(최대 5MB, `413` 예외 처리)을 구현하고, 어드민 목록 조회·개별 `.txt` 다운로드·선택 일자 `.zip` 스트리밍 다운로드 API를 추가
+- **관리자 웹 (`MootPrint-Admin` - `main`)**:
+  - **사용자별 진단 로그 관리 페이지 (`/logs`, `/api/logs/*`, `Header.tsx`, `stats/page.tsx`)**: 사용자 ID 검색 기반 로그 목록 조회, 개별 및 다중 선택 ZIP 다운로드 기능을 추가하고, 전체 화면의 사용자 ID 입력칸 최소 너비(`min-w-[160px]`) 및 플레이스홀더(`사용자 ID 입력`)를 통일
 
 ### v2.4.0 (2026-11-28)
 
