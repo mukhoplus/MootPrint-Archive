@@ -20,7 +20,7 @@ flowchart TD
         UI_App["MapActivity / StatsActivity\n(Naver Map / Google Maps)"]
     end
 
-    subgraph Server ["백엔드 서버 (MootPrint-Server v1.2.4-SNAPSHOT)"]
+    subgraph Server ["백엔드 서버 (MootPrint-Server v1.2.5-SNAPSHOT)"]
         ApiLogFilter["ApiCallLoggingFilter\n(전체 요청/응답·요청자 캡처)"] --> IpBlockFilter["IpBlockFilter\n(스캐너·민감경로·반복 404 IP 차단)"]
         IpBlockFilter --> AuthFilter["Security / JWT / AdminApiKeyAuthFilter"]
         AuthFilter --> Controller["Location / Stats / DiagnosticLog / ApiLog / BlockedIp V2 Controllers"]
@@ -35,7 +35,7 @@ flowchart TD
         TimeHelper["LocationTimeHelper\n(기기 로컬 시각 + timezone_offset)"] -.-> Service
     end
 
-    subgraph Admin ["관리자 웹 앱 (MootPrint-Admin v1.4.5)"]
+    subgraph Admin ["관리자 웹 앱 (MootPrint-Admin v1.4.6)"]
         WebPage["Next.js App Router (React 19)"]
         Proxy["API Routes (/api/locations, /api/stats/regions/*, /api/logs/*, /api/api-logs/*, /api/blocked-ips/*)"]
         SortEngine["locationService & regionStatsService & diagnosticLogService & apiCallLogService & blockedIpService"]
@@ -97,7 +97,7 @@ flowchart TD
 
 모바일 클라이언트로부터 실시간 및 배치 위치 데이터를 수신하고 무결성을 검증하여 영구 보관하며, 관리자 및 클라이언트의 조회를 담당합니다.
 
-- **버전**: `1.2.4-SNAPSHOT`
+- **버전**: `1.2.5-SNAPSHOT`
 - **기술 스택**: Spring Boot 3.4.1, Kotlin, Spring Data JPA, MySQL 8.0+, Spring Security
 
 ### 2.1 핵심 기능 및 아키텍처
@@ -139,7 +139,7 @@ flowchart TD
 
 저장된 위치 로그를 날짜별로 검색하고 시간순 이동 궤적과 상세 디바이스 상태를 시각적으로 분석하는 관리자 웹 애플리케이션입니다.
 
-- **버전**: `1.4.5`
+- **버전**: `1.4.6`
 - **기술 스택**: Next.js 15.5.7 (App Router), React 19, TypeScript, Tailwind CSS 4, Naver Maps API v3, TopoJSON Client, Axios, Lucide React
 
 ### 3.1 핵심 기능 및 UI/UX
@@ -172,13 +172,13 @@ flowchart TD
 
 ## 📋 4. 주요 변경 이력 (Version History)
 
-### v1.2.4-SNAPSHOT / v1.4.5 (2026-11-30)
+### v1.2.5-SNAPSHOT / v1.4.6 (2026-11-30)
 
-- **백엔드 서버 (`MootPrint-Server` v1.2.4-SNAPSHOT)**:
+- **백엔드 서버 (`MootPrint-Server` v1.2.5-SNAPSHOT)**:
   - **IP 자동 차단 및 어드민 차단 관리 (`IpBlockFilter`, `IpBlockService`, `IpBlockConfig`, `AdminBlockedIpV2Controller`, `BlockedIp`, `V4__blocked_ips.sql`)**: 스캐너 User-Agent·민감 경로·미인증 반복 `404`/`405`(60초 10회) 요청을 자동 차단(`403 IP_BLOCKED`)하고, 신뢰 프록시 기반 `X-Real-IP` 우선 클라이언트 IP 추출 및 `GET/POST/DELETE /api/v2/admin/blocked-ips` 관리 API를 추가.
   - **HTTP 메서드 오류 응답 개선 (`GlobalExceptionHandler`)**: 지원하지 않는 HTTP 메서드 요청 시 `500 INTERNAL_ERROR` 대신 `405 METHOD_NOT_ALLOWED`를 반환하도록 수정.
   - **어드민 로그 조회 API 필터 확장 (`ApiCallLogService`)**: `includeAdminLogApis=false` 조회 시 `GET /api/v2/admin/blocked-ips` 목록 조회 호출도 함께 제외하도록 보완 (`POST`/`DELETE` 변경 이력은 유지).
-- **관리자 웹 (`MootPrint-Admin` v1.4.5)**:
+- **관리자 웹 (`MootPrint-Admin` v1.4.6)**:
   - **진단 로그 관리 내 차단 IP 관리 탭 추가 (`BlockedIpsPanel.tsx`, `blockedIpService.ts`, `/api/blocked-ips/*`, `ApiLogsPanel.tsx`, `LocalLogsPanel.tsx`, `logs/page.tsx`)**: `/logs` 페이지에 `차단 IP` 탭을 추가해 차단된 IP 목록·사유별 필터·수동 등록·해제 확인 모달, 차단 IP별 API 호출 내역 모달, `API 로그` 상세 모달과의 상호 이동(`이 IP 차단` / `API 로그 탭에서 열기`) 및 `어드민/차단 IP 로그 조회 API 포함` 필터·`로컬 로그` 입력 문구 간소화를 구현.
 
 ### v2.5.0 / v1.2.4-SNAPSHOT (2026-11-29)
