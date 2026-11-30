@@ -21,15 +21,17 @@ flowchart TD
     end
 
     subgraph Server ["백엔드 서버 (MootPrint-Server v1.2.4-SNAPSHOT)"]
-        ApiLogFilter["ApiCallLoggingFilter\n(전체 요청/응답·요청자 캡처)"] --> AuthFilter["Security / JWT / AdminApiKeyAuthFilter"]
-        AuthFilter --> Controller["Location / Stats / DiagnosticLog / ApiLog V2 Controllers"]
+        ApiLogFilter["ApiCallLoggingFilter\n(전체 요청/응답·요청자 캡처)"] --> IpBlockFilter["IpBlockFilter\n(스캐너·민감경로·반복 404 IP 차단)"]
+        IpBlockFilter --> AuthFilter["Security / JWT / AdminApiKeyAuthFilter"]
+        AuthFilter --> Controller["Location / Stats / DiagnosticLog / ApiLog / BlockedIp V2 Controllers"]
         Controller --> Service["LocationService\n(중복 방지, Instant 정렬, 커서 동기화)"]
         Controller --> StatsSvc["RegionStatsService & RegionStatsBatchService\n(Jackson Streaming 인덱스 + 비동기 배치)"]
         Controller --> LogSvc["DiagnosticLogService\n(logs/local/{사용자이름}_{userId}/ 원자적 저장)"]
         ApiLogFilter --> ApiLogSvc["ApiCallLogService\n(logs/api/yyyy-MM-dd.jsonl 저장·마스킹)"]
         Controller --> ApiLogSvc
-        Service --> MySQL[("MySQL DB\n(location & region_visit_stats)")]
+        Service --> MySQL[("MySQL DB\n(location, region_visit_stats, blocked_ips)")]
         StatsSvc --> MySQL
+        IpBlockFilter --> MySQL
         TimeHelper["LocationTimeHelper\n(기기 로컬 시각 + timezone_offset)"] -.-> Service
     end
 
@@ -126,6 +128,10 @@ flowchart TD
   - `ApiCallLoggingFilter`가 `Ordered.HIGHEST_PRECEDENCE`로 모든 HTTP API 요청(앱·레거시·어드민 포함)을 캡처하고, `ApiV2SecurityConfig` 내 컨텍스트 캡처 필터로 인증 주체(`USER` JWT `subject` 또는 `ADMIN`)를 식별하여 `logs/api/yyyy-MM-dd.jsonl`에 JSON Lines 형식으로 일별 저장 (`/api/v2/locations/sync` 대량 동기화 응답은 힙 메모리 보호를 위해 `ContentCachingResponseWrapper` 버퍼링을 우회).
   - 요청자 정보(`requesterType`, `requesterUserId`, `requesterPublicId`, `requesterName`, `clientIp`, `userAgent`), `method`/`endpoint`, 쿼리 파라미터, 요청 바디 요약, HTTP 상태·성공 여부·응답 시간(`durationMs`) 및 실패 시 에러 코드/메시지를 기록하며, 토큰·비밀번호·인증 키는 `[MASKED]` 처리하고 대용량 배열(6건 이상)과 멀티파트 업로드는 메타정보 위주로 요약.
   - `GET /api/v2/admin/api-logs/dates`, `GET /api/v2/admin/api-logs`, `GET /api/v2/admin/api-logs/download`: `X-Admin-Api-Key` 인증 기반으로 저장된 날짜 목록 조회, 날짜별 내역 검색·필터(`source`/`success`/`method`/`query`/페이징), `.jsonl` 원본 파일 다운로드를 제공.
+- **IP 자동 차단 및 어드민 차단 관리 (`IpBlockFilter`, `IpBlockService`, `IpBlockConfig`, `AdminBlockedIpV2Controller`, `BlockedIp`, `V4__blocked_ips.sql`)**:
+  - `IpBlockFilter`가 `Ordered.HIGHEST_PRECEDENCE + 1`로 동작하며, 신뢰 프록시 검증 후 `X-Real-IP` 우선(미존재 시 `X-Forwarded-For` 우측 끝 IP 폴백)으로 클라이언트 IP를 식별.
+  - 스캐너 User-Agent, 민감 경로(`/.env`, `/.git`, `.php` 등), 미인증 반복 `404`/`405` 응답(60초 내 10회, `/favicon.ico`·`/robots.txt` 제외)을 탐지해 인메모리 캐시와 `blocked_ips` 테이블에 영구 차단(`403 IP_BLOCKED`)을 기록하며, `/api/v2/admin/**` 경로와 화이트리스트 IP는 우회.
+  - `GET/POST/DELETE /api/v2/admin/blocked-ips` 엔드포인트(`X-Admin-Api-Key` 인증)로 차단 IP 검색·필터링·수동 등록(만료 시각 지정 지원)·해제를 제공하고, `GlobalExceptionHandler`에서 `HttpRequestMethodNotSupportedException`을 `405 METHOD_NOT_ALLOWED`로 반환.
 
 ---
 
@@ -164,6 +170,12 @@ flowchart TD
 ---
 
 ## 📋 4. 주요 변경 이력 (Version History)
+
+### v1.2.4-SNAPSHOT (2026-11-30)
+
+- **백엔드 서버 (`MootPrint-Server` v1.2.4-SNAPSHOT)**:
+  - **IP 자동 차단 및 어드민 차단 관리 (`IpBlockFilter`, `IpBlockService`, `IpBlockConfig`, `AdminBlockedIpV2Controller`, `BlockedIp`, `V4__blocked_ips.sql`)**: 스캐너 User-Agent·민감 경로·미인증 반복 `404`/`405`(60초 10회) 요청을 자동 차단(`403 IP_BLOCKED`)하고, 신뢰 프록시 기반 `X-Real-IP` 우선 클라이언트 IP 추출 및 `GET/POST/DELETE /api/v2/admin/blocked-ips` 관리 API를 추가.
+  - **HTTP 메서드 오류 응답 개선 (`GlobalExceptionHandler`)**: 지원하지 않는 HTTP 메서드 요청 시 `500 INTERNAL_ERROR` 대신 `405 METHOD_NOT_ALLOWED`를 반환하도록 수정.
 
 ### v2.5.0 / v1.2.4-SNAPSHOT (2026-11-29)
 
