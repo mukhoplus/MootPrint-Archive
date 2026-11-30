@@ -163,7 +163,7 @@ flowchart TD
   - 수동 집계 모드(`최신 로그만 반영`, `방문 규칙으로 재계산`, `처음부터 전체 재집계`) 비동기 실행 및 2초 간격 상태 폴링, `?` 도움말 팝업, 모바일 헤더(`<-` 아이콘 전용 뒤로 가기) 지원.
 - **진단 로그 통합 관리 (`src/app/logs/page.tsx`, `ApiLogsPanel.tsx`, `LocalLogsPanel.tsx`, `BlockedIpsPanel.tsx`, `apiCallLogService.ts`, `diagnosticLogService.ts`, `blockedIpService.ts`)**:
   - `Header`의 `진단 로그` 링크로 진입하며 상단 `API 로그` / `로컬 로그` / `차단 IP` 탭 전환을 제공 (`?userId=...` 파라미터 존재 시 `로컬 로그` 탭, `?tab=blocked` 시 `차단 IP` 탭 자동 선택).
-  - **API 로그**: 날짜 입력 및 저장된 날짜 파일 선택, 소스(`APP`/`ADMIN`/`LEGACY`/`OTHER`)·결과(`성공`/`실패`)·Method·키워드·어드민 로그 조회 API 포함 여부 필터, 건수 요약 카드, 반응형 테이블 및 페이지네이션, 네이티브 `<dialog>` 상세 보기 모달(`이 IP 차단` 연동 포함), `.jsonl` 원본 파일 다운로드를 지원.
+  - **API 로그**: 날짜 입력 및 저장된 날짜 파일 선택, 소스(`APP`/`ADMIN`/`LEGACY`/`OTHER`)·결과(`성공`/`실패`)·Method·키워드·`어드민/차단 IP 로그 조회 API 포함` 여부 필터, 건수 요약 카드, 반응형 테이블 및 페이지네이션, 네이티브 `<dialog>` 상세 보기 모달(`이 IP 차단` 연동 포함), `.jsonl` 원본 파일 다운로드를 지원.
   - **로컬 로그**: 숫자 ID 또는 UUID `publicId` 기반 사용자 업로드 로그 목록 조회, 개별 `.txt` 다운로드 및 체크박스 다중 선택 기반 `.zip` 일괄 다운로드 지원.
   - **차단 IP**: IP/상세 사유 검색 및 차단 사유(`SCANNER_UA`/`SENSITIVE_PATH`/`REPEATED_404`/`MANUAL`) 필터, 요약 카드, 수동 차단 등록(IPv4/IPv6·상세 사유·만료 시각) 및 차단 해제 확인 `<dialog>` 모달, 차단 IP별 API 호출 내역 조회 모달 및 `API 로그 탭에서 열기` 연동을 지원.
   - 전 화면(`Header`, `/stats`, `/logs`)의 사용자 ID 입력칸에 최소 너비와 통일된 플레이스홀더(`사용자 ID 입력`), 1줄 유지 반응형 헤더 및 `지역 통계`·`진단 로그` 그룹 줄바꿈, `/stats`·`/logs` 페이지 드래그 방지(`select-none`)를 적용.
@@ -179,7 +179,7 @@ flowchart TD
   - **HTTP 메서드 오류 응답 개선 (`GlobalExceptionHandler`)**: 지원하지 않는 HTTP 메서드 요청 시 `500 INTERNAL_ERROR` 대신 `405 METHOD_NOT_ALLOWED`를 반환하도록 수정.
   - **어드민 로그 조회 API 필터 확장 (`ApiCallLogService`)**: `includeAdminLogApis=false` 조회 시 `GET /api/v2/admin/blocked-ips` 목록 조회 호출도 함께 제외하도록 보완 (`POST`/`DELETE` 변경 이력은 유지).
 - **관리자 웹 (`MootPrint-Admin` v1.4.5)**:
-  - **진단 로그 관리 내 차단 IP 관리 탭 추가 (`BlockedIpsPanel.tsx`, `blockedIpService.ts`, `/api/blocked-ips/*`, `ApiLogsPanel.tsx`, `logs/page.tsx`)**: `/logs` 페이지에 `차단 IP` 탭을 추가해 차단된 IP 목록·사유별 필터·수동 등록·해제 확인 모달, 차단 IP별 API 호출 내역 모달, `API 로그` 상세 모달과의 상호 이동(`이 IP 차단` / `API 로그 탭에서 열기`)을 구현.
+  - **진단 로그 관리 내 차단 IP 관리 탭 추가 (`BlockedIpsPanel.tsx`, `blockedIpService.ts`, `/api/blocked-ips/*`, `ApiLogsPanel.tsx`, `LocalLogsPanel.tsx`, `logs/page.tsx`)**: `/logs` 페이지에 `차단 IP` 탭을 추가해 차단된 IP 목록·사유별 필터·수동 등록·해제 확인 모달, 차단 IP별 API 호출 내역 모달, `API 로그` 상세 모달과의 상호 이동(`이 IP 차단` / `API 로그 탭에서 열기`) 및 `어드민/차단 IP 로그 조회 API 포함` 필터·`로컬 로그` 입력 문구 간소화를 구현.
 
 ### v2.5.0 / v1.2.4-SNAPSHOT (2026-11-29)
 
