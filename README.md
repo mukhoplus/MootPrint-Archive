@@ -20,7 +20,7 @@ flowchart TD
         UI_App["MapActivity / StatsActivity\n(Naver Map / Google Maps)"]
     end
 
-    subgraph Server ["백엔드 서버 (MootPrint-Server v1.2.5-SNAPSHOT)"]
+    subgraph Server ["백엔드 서버 (MootPrint-Server v1.2.6-SNAPSHOT)"]
         ApiLogFilter["ApiCallLoggingFilter\n(전체 요청/응답·요청자 캡처)"] --> IpBlockFilter["IpBlockFilter\n(스캐너·민감경로·반복 404 IP 차단)"]
         IpBlockFilter --> AuthFilter["Security / JWT / AdminApiKeyAuthFilter"]
         AuthFilter --> Controller["Location / Stats / DiagnosticLog / ApiLog / BlockedIp V2 Controllers"]
@@ -35,7 +35,7 @@ flowchart TD
         TimeHelper["LocationTimeHelper\n(기기 로컬 시각 + timezone_offset)"] -.-> Service
     end
 
-    subgraph Admin ["관리자 웹 앱 (MootPrint-Admin v1.4.6)"]
+    subgraph Admin ["관리자 웹 앱 (MootPrint-Admin v1.4.7)"]
         WebPage["Next.js App Router (React 19)"]
         Proxy["API Routes (/api/locations, /api/stats/regions/*, /api/logs/*, /api/api-logs/*, /api/blocked-ips/*)"]
         SortEngine["locationService & regionStatsService & diagnosticLogService & apiCallLogService & blockedIpService"]
@@ -97,7 +97,7 @@ flowchart TD
 
 모바일 클라이언트로부터 실시간 및 배치 위치 데이터를 수신하고 무결성을 검증하여 영구 보관하며, 관리자 및 클라이언트의 조회를 담당합니다.
 
-- **버전**: `1.2.5-SNAPSHOT`
+- **버전**: `1.2.6-SNAPSHOT`
 - **기술 스택**: Spring Boot 3.4.1, Kotlin, Spring Data JPA, MySQL 8.0+, Spring Security
 
 ### 2.1 핵심 기능 및 아키텍처
@@ -127,7 +127,7 @@ flowchart TD
 - **서버 API 호출 로그 기록 및 어드민 조회 (`ApiCallLoggingFilter`, `ApiCallLogService`, `AdminApiCallLogV2Controller`)**:
   - `ApiCallLoggingFilter`가 `Ordered.HIGHEST_PRECEDENCE`로 모든 HTTP API 요청(앱·레거시·어드민 포함)을 캡처하고, `ApiV2SecurityConfig` 내 컨텍스트 캡처 필터로 인증 주체(`USER` JWT `subject` 또는 `ADMIN`)를 식별하여 `logs/api/yyyy-MM-dd.jsonl`에 JSON Lines 형식으로 일별 저장 (`/api/v2/locations/sync` 대량 동기화 응답은 힙 메모리 보호를 위해 `ContentCachingResponseWrapper` 버퍼링을 우회).
   - 요청자 정보(`requesterType`, `requesterUserId`, `requesterPublicId`, `requesterName`, `clientIp`, `userAgent`), `method`/`endpoint`, 쿼리 파라미터, 요청 바디 요약, HTTP 상태·성공 여부·응답 시간(`durationMs`) 및 실패 시 에러 코드/메시지를 기록하며, 토큰·비밀번호·인증 키는 `[MASKED]` 처리하고 대용량 배열(6건 이상)과 멀티파트 업로드는 메타정보 위주로 요약.
-  - `GET /api/v2/admin/api-logs/dates`, `GET /api/v2/admin/api-logs`, `GET /api/v2/admin/api-logs/download`: `X-Admin-Api-Key` 인증 기반으로 저장된 날짜 목록 조회, 날짜별 내역 검색·필터(`source`/`success`/`method`/`query`/`includeAdminLogApis`/페이징), `.jsonl` 원본 파일 다운로드를 제공 (`includeAdminLogApis=false` 시 `/api/v2/admin/api-logs*`, `/api/v2/admin/logs*`, `GET /api/v2/admin/blocked-ips` 조회 호출은 제외).
+  - `GET /api/v2/admin/api-logs/dates`, `GET /api/v2/admin/api-logs`, `GET /api/v2/admin/api-logs/download`: `X-Admin-Api-Key` 인증 기반으로 저장된 날짜 목록 조회, 날짜별 내역 검색·필터(`source`/`success`/`method`/`clientIp`/`query`/`includeAdminLogApis`/페이징), `.jsonl` 원본 파일 다운로드를 제공 (`includeAdminLogApis=false` 시 `/api/v2/admin/api-logs*`, `/api/v2/admin/logs*`, `/api/v2/admin/blocked-ips*` 호출 전체 제외).
 - **IP 자동 차단 및 어드민 차단 관리 (`IpBlockFilter`, `IpBlockService`, `IpBlockConfig`, `AdminBlockedIpV2Controller`, `BlockedIp`, `V4__blocked_ips.sql`)**:
   - `IpBlockFilter`가 `Ordered.HIGHEST_PRECEDENCE + 1`로 동작하며, 신뢰 프록시 검증 후 `X-Real-IP` 우선(미존재 시 `X-Forwarded-For` 우측 끝 IP 폴백)으로 클라이언트 IP를 식별.
   - 스캐너 User-Agent, 민감 경로(`/.env`, `/.git`, `.php` 등), 미인증 반복 `404`/`405` 응답(60초 내 10회, `/favicon.ico`·`/robots.txt` 제외)을 탐지해 인메모리 캐시와 `blocked_ips` 테이블에 영구 차단(`403 IP_BLOCKED`)을 기록하며, `/api/v2/admin/**` 경로와 화이트리스트 IP는 우회.
@@ -139,7 +139,7 @@ flowchart TD
 
 저장된 위치 로그를 날짜별로 검색하고 시간순 이동 궤적과 상세 디바이스 상태를 시각적으로 분석하는 관리자 웹 애플리케이션입니다.
 
-- **버전**: `1.4.6`
+- **버전**: `1.4.7`
 - **기술 스택**: Next.js 15.5.7 (App Router), React 19, TypeScript, Tailwind CSS 4, Naver Maps API v3, TopoJSON Client, Axios, Lucide React
 
 ### 3.1 핵심 기능 및 UI/UX
@@ -165,12 +165,20 @@ flowchart TD
   - `Header`의 `진단 로그` 링크로 진입하며 상단 `API 로그` / `로컬 로그` / `차단 IP` 탭 전환을 제공 (`?userId=...` 파라미터 존재 시 `로컬 로그` 탭, `?tab=blocked` 시 `차단 IP` 탭 자동 선택).
   - **API 로그**: 날짜 입력 및 저장된 날짜 파일 선택, 소스(`APP`/`ADMIN`/`LEGACY`/`OTHER`)·결과(`성공`/`실패`)·Method·키워드·`어드민/차단 IP 로그 조회 API 포함` 여부 필터, 건수 요약 카드, 반응형 테이블 및 페이지네이션, 네이티브 `<dialog>` 상세 보기 모달(`이 IP 차단` 연동 포함), `.jsonl` 원본 파일 다운로드를 지원.
   - **로컬 로그**: 숫자 ID 또는 UUID `publicId` 기반 사용자 업로드 로그 목록 조회, 개별 `.txt` 다운로드 및 체크박스 다중 선택 기반 `.zip` 일괄 다운로드 지원.
-  - **차단 IP**: IP/상세 사유 검색 및 차단 사유(`SCANNER_UA`/`SENSITIVE_PATH`/`REPEATED_404`/`MANUAL`) 필터, 요약 카드, 수동 차단 등록(IPv4/IPv6·상세 사유·만료 시각) 및 차단 해제 확인 `<dialog>` 모달, 차단 IP별 API 호출 내역 조회 모달 및 `API 로그 탭에서 열기` 연동을 지원.
+  - **차단 IP**: IP/상세 사유 검색 및 차단 사유(`SCANNER_UA`/`SENSITIVE_PATH`/`REPEATED_404`/`MANUAL`) 필터, 요약 카드, 수동 차단 등록(IPv4/IPv6·상세 사유·만료 시각) 및 차단 해제 확인 `<dialog>` 모달, 차단 IP별 API 호출 내역(`clientIp` 정확 일치 기준) 조회 모달 및 `API 로그 탭에서 열기` 연동을 지원.
   - 전 화면(`Header`, `/stats`, `/logs`)의 사용자 ID 입력칸에 최소 너비와 통일된 플레이스홀더(`사용자 ID 입력`), 1줄 유지 반응형 헤더 및 `지역 통계`·`진단 로그` 그룹 줄바꿈, `/stats`·`/logs` 페이지 드래그 방지(`select-none`)를 적용.
 
 ---
 
 ## 📋 4. 주요 변경 이력 (Version History)
+
+### v1.2.6-SNAPSHOT / v1.4.7 (2026-12-01)
+
+- **백엔드 서버 (`MootPrint-Server` v1.2.6-SNAPSHOT)**:
+  - **어드민 차단 IP API 로그 필터 범위 확장 (`ApiCallLogService`)**: `includeAdminLogApis=false` 조회 시 `GET`뿐만 아니라 `POST`/`DELETE` 등 `/api/v2/admin/blocked-ips` 전체 엔드포인트 호출(`201`, `409`, `204` 등)을 제외하고, `includeAdminLogApis=true`일 때만 포함되도록 수정.
+  - **`clientIp` 정확 일치 필터 추가 (`AdminApiCallLogV2Controller`, `ApiCallLogService`)**: `GET /api/v2/admin/api-logs`에 선택적 `clientIp` 쿼리 파라미터를 추가해, 통합 검색(`query`)과 분리하여 해당 IP가 실제로 요청한 내역(`entry.clientIp` 정확 일치)만 필터링할 수 있도록 개선.
+- **관리자 웹 (`MootPrint-Admin` v1.4.7)**:
+  - **차단 IP 호출 내역 `clientIp` 필터 연동 (`BlockedIpsPanel.tsx`, `apiCallLogService.ts`, `apiCallLog.ts`, `/api/api-logs/route.ts`)**: 차단 IP별 호출 내역 모달 조회 시 통합 검색 `query` 대신 `clientIp` 파라미터를 전달해 요청 본문·오류 메시지·유사 IP가 섞이지 않고 해당 IP의 실제 요청 내역만 표시되도록 수정.
 
 ### v1.2.5-SNAPSHOT / v1.4.6 (2026-11-30)
 
