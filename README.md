@@ -37,7 +37,7 @@ flowchart TD
 
     subgraph Admin ["관리자 웹 앱 (MootPrint-Admin v1.4.7)"]
         WebPage["Next.js App Router (React 19)"]
-        Proxy["API Routes (/api/locations, /api/stats/regions/*, /api/logs/*, /api/api-logs/*, /api/blocked-ips/*)"]
+        Proxy["Next.js API Routes (서버 프록시)"]
         SortEngine["locationService & regionStatsService & diagnosticLogService & apiCallLogService & blockedIpService"]
         MapDisplay["NaverMap / RegionStatsMap (TopoJSON)"]
         CardDisplay["LocationCard / Stats Sidebar / API·Local·Blocked IP Tabs"]
@@ -49,8 +49,8 @@ flowchart TD
         SortEngine --> CardDisplay
     end
 
-    SyncEngine -- "REST API (POST / GET /api/v2/locations/sync)" --> ApiLogFilter
-    DiagLog -- "Multipart POST (/api/v2/logs/diagnostic)" --> ApiLogFilter
+    SyncEngine -- "REST API (위치 저장 · 커서 동기화)" --> ApiLogFilter
+    DiagLog -- "Multipart 업로드 (진단 로그)" --> ApiLogFilter
 ```
 
 ---
@@ -89,7 +89,7 @@ flowchart TD
   - `MainActivity`: 서버 이력 동기화 중 사용자 카드 내 실시간 누적 건수 및 1회성 시작/완료 토스트 표시, Google Drive 내 `mootprint-<버전>-release.apk`만 비교하여 최신 버전 여부를 확인.
 - **진단 및 안정성 도구**:
   - `LocationDiagnosticLogger`: 별도 권한 없이 `Downloads/MootPrint`에 7일 보존 주기로 판정 및 수집 사유를 기록 (개인정보 보호를 위해 위·경도 좌표는 제외).
-  - `DiagnosticLogUploadWorker` / `DiagnosticLogUploadScheduler` / `DiagnosticLogUploadStore`: 매일 `00:01~00:05` `WorkManager`(`NetworkType.CONNECTED`) 체인으로 전일 및 최근 7일 미전송 로그 파일을 `/api/v2/logs/diagnostic`에 자동 업로드하고, `401` 시 JWT 갱신 재시도 및 지수 백오프 재시도를 수행.
+  - `DiagnosticLogUploadWorker` / `DiagnosticLogUploadScheduler` / `DiagnosticLogUploadStore`: 매일 `00:01~00:05` `WorkManager`(`NetworkType.CONNECTED`) 체인으로 전일 및 최근 7일 미전송 로그 파일을 서버 진단 로그 업로드 API로 자동 업로드하고, `401` 시 JWT 갱신 재시도 및 지수 백오프 재시도를 수행.
 
 ---
 
@@ -105,7 +105,7 @@ flowchart TD
 - **위치 데이터 수신 및 이력 동기화 API**:
   - 단건 저장: `LocationSaveRequest`
   - 일괄(Batch) 저장: `LocationBatchRequest`
-  - **커서 기반 이력 동기화 (`LocationV2Controller`, `LocationService`, `LocationRepository`, `LocationSyncDtos`)**: `GET /api/v2/locations/sync?afterId={id}&limit={size}`를 통해 `ROLE_USER` JWT 소유자의 위치 기록을 ID 오름차순 키셋 페이지네이션(최대 1,000건)으로 반환하며, `recordedAtEpochMs`·`nextAfterId`·`hasMore`를 함께 제공.
+  - **커서 기반 이력 동기화 (`LocationV2Controller`, `LocationService`, `LocationRepository`, `LocationSyncDtos`)**: 커서 기반 동기화 API를 통해 `ROLE_USER` JWT 소유자의 위치 기록을 ID 오름차순 키셋 페이지네이션(최대 1,000건)으로 반환하며, `recordedAtEpochMs`·`nextAfterId`·`hasMore`를 함께 제공.
 - **중복 방지 메커니즘**:
   - 일괄 전송 패킷 내부의 중복(`distinctBy { Triple(recordedAt, latitude, longitude) }`) 제거.
   - DB 레벨 중복 체크: `existsByUserAndRecordedAtAndLatitudeAndLongitude`를 통해 멱등성 보장.
@@ -122,16 +122,16 @@ flowchart TD
   - `RegionSessionAnalyzer` / `RegionStatsService`: 위치 로그의 시·군·구 및 시·도 단위 방문(`VISITED`)·경유(`PASSED`)·미방문(`NONE`) 판정 및 체류일·누적 체류 시간 집계.
   - `RegionStatsBatchService` / `RegionStatsScheduler`: 매일 새벽 3시 자동 증분 집계 및 관리자 수동 집계(`INCREMENTAL`, `FULL_REAGGREGATE`, `FULL_REMAP`) 지원. 수동 집계는 비동기 실행(`202 Accepted`) 후 작업 상태를 조회.
 - **로컬 진단 로그 저장 및 어드민 다운로드 (`DiagnosticLogService`, `DiagnosticLogV2Controller`, `AdminDiagnosticLogV2Controller`)**:
-  - `POST /api/v2/logs/diagnostic`: Bearer JWT로 인증된 사용자의 로컬 진단 로그 파일을 `logs/local/{정제된이름}_{userId}/mootprint_log_yyyy-MM-dd.txt` 경로에 임시 파일 경유 원자적(`ATOMIC_MOVE` / `REPLACE_EXISTING`)으로 저장. (최대 5MB, 경로 이탈·바이너리 차단)
-  - `GET /api/v2/admin/logs`, `GET /api/v2/admin/logs/download`, `POST /api/v2/admin/logs/download-batch`: `X-Admin-Api-Key` 인증 기반으로 사용자별 로그 목록 조회(이름 변경 이전 `_{userId}` 폴더 포함), 개별 `.txt` 다운로드, 다건 선택 `.zip` 스트리밍 다운로드를 제공.
+  - **진단 로그 업로드 API**: Bearer JWT로 인증된 사용자의 로컬 진단 로그 파일을 `logs/local/{정제된이름}_{userId}/mootprint_log_yyyy-MM-dd.txt` 경로에 임시 파일 경유 원자적(`ATOMIC_MOVE` / `REPLACE_EXISTING`)으로 저장. (최대 5MB, 경로 이탈·바이너리 차단)
+  - **어드민 진단 로그 조회/다운로드 API**: `X-Admin-Api-Key` 인증 기반으로 사용자별 로그 목록 조회(이름 변경 이전 `_{userId}` 폴더 포함), 개별 `.txt` 다운로드, 다건 선택 `.zip` 스트리밍 다운로드를 제공.
 - **서버 API 호출 로그 기록 및 어드민 조회 (`ApiCallLoggingFilter`, `ApiCallLogService`, `AdminApiCallLogV2Controller`)**:
-  - `ApiCallLoggingFilter`가 `Ordered.HIGHEST_PRECEDENCE`로 모든 HTTP API 요청(앱·레거시·어드민 포함)을 캡처하고, `ApiV2SecurityConfig` 내 컨텍스트 캡처 필터로 인증 주체(`USER` JWT `subject` 또는 `ADMIN`)를 식별하여 `logs/api/yyyy-MM-dd.jsonl`에 JSON Lines 형식으로 일별 저장 (`/api/v2/locations/sync` 대량 동기화 응답은 힙 메모리 보호를 위해 `ContentCachingResponseWrapper` 버퍼링을 우회).
+  - `ApiCallLoggingFilter`가 `Ordered.HIGHEST_PRECEDENCE`로 모든 HTTP API 요청(앱·레거시·어드민 포함)을 캡처하고, `ApiV2SecurityConfig` 내 컨텍스트 캡처 필터로 인증 주체(`USER` JWT `subject` 또는 `ADMIN`)를 식별하여 `logs/api/yyyy-MM-dd.jsonl`에 JSON Lines 형식으로 일별 저장 (대량 위치 동기화 응답은 힙 메모리 보호를 위해 `ContentCachingResponseWrapper` 버퍼링을 우회).
   - 요청자 정보(`requesterType`, `requesterUserId`, `requesterPublicId`, `requesterName`, `clientIp`, `userAgent`), `method`/`endpoint`, 쿼리 파라미터, 요청 바디 요약, HTTP 상태·성공 여부·응답 시간(`durationMs`) 및 실패 시 에러 코드/메시지를 기록하며, 토큰·비밀번호·인증 키는 `[MASKED]` 처리하고 대용량 배열(6건 이상)과 멀티파트 업로드는 메타정보 위주로 요약.
-  - `GET /api/v2/admin/api-logs/dates`, `GET /api/v2/admin/api-logs`, `GET /api/v2/admin/api-logs/download`: `X-Admin-Api-Key` 인증 기반으로 저장된 날짜 목록 조회, 날짜별 내역 검색·필터(`source`/`success`/`method`/`clientIp`/`query`/`includeAdminLogApis`/페이징), `.jsonl` 원본 파일 다운로드를 제공 (`includeAdminLogApis=false` 시 `/api/v2/admin/api-logs*`, `/api/v2/admin/logs*`, `/api/v2/admin/blocked-ips*` 호출 전체 제외).
+  - **어드민 API 호출 로그 조회/다운로드 API**: `X-Admin-Api-Key` 인증 기반으로 저장된 날짜 목록 조회, 날짜별 내역 검색·필터(`source`/`success`/`method`/`clientIp`/`query`/`includeAdminLogApis`/페이징), `.jsonl` 원본 파일 다운로드를 제공 (`includeAdminLogApis=false` 시 어드민 로그·차단 IP 관리 API 호출 전체 제외).
 - **IP 자동 차단 및 어드민 차단 관리 (`IpBlockFilter`, `IpBlockService`, `IpBlockConfig`, `AdminBlockedIpV2Controller`, `BlockedIp`, `V4__blocked_ips.sql`)**:
   - `IpBlockFilter`가 `Ordered.HIGHEST_PRECEDENCE + 1`로 동작하며, 신뢰 프록시 검증 후 `X-Real-IP` 우선(미존재 시 `X-Forwarded-For` 우측 끝 IP 폴백)으로 클라이언트 IP를 식별.
-  - 스캐너 User-Agent, 민감 경로(`/.env`, `/.git`, `.php` 등), 미인증 반복 `404`/`405` 응답(60초 내 10회, `/favicon.ico`·`/robots.txt` 제외)을 탐지해 인메모리 캐시와 `blocked_ips` 테이블에 영구 차단(`403 IP_BLOCKED`)을 기록하며, `/api/v2/admin/**` 경로와 화이트리스트 IP는 우회.
-  - `GET/POST/DELETE /api/v2/admin/blocked-ips` 엔드포인트(`X-Admin-Api-Key` 인증)로 차단 IP 검색·필터링·수동 등록(만료 시각 지정 지원)·해제를 제공하고, `GlobalExceptionHandler`에서 `HttpRequestMethodNotSupportedException`을 `405 METHOD_NOT_ALLOWED`로 반환.
+  - 스캐너 User-Agent, 민감 경로, 미인증 반복 `404`/`405` 응답(60초 내 10회, 일부 기본 정적 경로 제외)을 탐지해 인메모리 캐시와 `blocked_ips` 테이블에 영구 차단(`403 IP_BLOCKED`)을 기록하며, 어드민 API 경로와 화이트리스트 IP는 우회.
+  - 어드민 차단 IP 관리 API(`X-Admin-Api-Key` 인증)로 차단 IP 검색·필터링·수동 등록(만료 시각 지정 지원)·해제를 제공하고, `GlobalExceptionHandler`에서 `HttpRequestMethodNotSupportedException`을 `405 METHOD_NOT_ALLOWED`로 반환.
 
 ---
 
@@ -154,7 +154,7 @@ flowchart TD
   - `formatLocalRecordedTime`: 단말기 로컬 시각의 `HH:mm:ss`를 가감 없이 정확히 표시하며, `+09:00` 이외의 타임존일 경우 `(UTC+8)`, `(UTC+4)` 등 오프셋 라벨을 명시.
 - **위치 목록 카드 (`LocationCard.tsx`)**:
   - 위치 순번, 기록 시각, 위·경도 좌표, 배터리 잔량 및 충전 상태, 네트워크 종류(WiFi/LTE/None)와 연결망 이름 직관적 표시.
-- **CORS 프록시 (`src/app/api/locations/route.ts`, `/api/stats/regions/*`, `/api/logs/*`, `/api/api-logs/*`, `/api/blocked-ips/*`)**:
+- **CORS 프록시 (Next.js API Routes)**:
   - Next.js 서버 라우트를 통한 백엔드 API 호출로 브라우저 CORS 문제 해결 및 `X-Admin-Api-Key` 헤더 전달.
 - **국내 행정구역 방문 통계 대시보드 (`src/app/stats/page.tsx`, `RegionStatsMap.tsx`)**:
   - Naver Map v3 + TopoJSON(`sido-client.topo.json`, `sigungu-client.topo.json`) 기반 경량 폴리곤 렌더링.
@@ -179,19 +179,19 @@ flowchart TD
 ### v1.2.6-SNAPSHOT / v1.4.7 (2026-12-01)
 
 - **백엔드 서버 (`MootPrint-Server` v1.2.6-SNAPSHOT)**:
-  - **어드민 차단 IP API 로그 필터 범위 확장 (`ApiCallLogService`)**: `includeAdminLogApis=false` 조회 시 `GET`뿐만 아니라 `POST`/`DELETE` 등 `/api/v2/admin/blocked-ips` 전체 엔드포인트 호출(`201`, `409`, `204` 등)을 제외하고, `includeAdminLogApis=true`일 때만 포함되도록 수정.
-  - **`clientIp` 정확 일치 필터 추가 (`AdminApiCallLogV2Controller`, `ApiCallLogService`)**: `GET /api/v2/admin/api-logs`에 선택적 `clientIp` 쿼리 파라미터를 추가해, 통합 검색(`query`)과 분리하여 해당 IP가 실제로 요청한 내역(`entry.clientIp` 정확 일치)만 필터링할 수 있도록 개선.
+  - **어드민 차단 IP API 로그 필터 범위 확장 (`ApiCallLogService`)**: `includeAdminLogApis=false` 조회 시 어드민 차단 IP 관리 API의 전체 메서드(`GET`/`POST`/`DELETE`) 호출(`201`, `409`, `204` 등)을 제외하고, `includeAdminLogApis=true`일 때만 포함되도록 수정.
+  - **`clientIp` 정확 일치 필터 추가 (`AdminApiCallLogV2Controller`, `ApiCallLogService`)**: 어드민 API 호출 로그 조회 API에 선택적 `clientIp` 쿼리 파라미터를 추가해, 통합 검색(`query`)과 분리하여 해당 IP가 실제로 요청한 내역(`entry.clientIp` 정확 일치)만 필터링할 수 있도록 개선.
 - **관리자 웹 (`MootPrint-Admin` v1.4.7)**:
-  - **차단 IP 호출 내역 `clientIp` 필터 연동 (`BlockedIpsPanel.tsx`, `apiCallLogService.ts`, `apiCallLog.ts`, `/api/api-logs/route.ts`)**: 차단 IP별 호출 내역 모달 조회 시 통합 검색 `query` 대신 `clientIp` 파라미터를 전달해 요청 본문·오류 메시지·유사 IP가 섞이지 않고 해당 IP의 실제 요청 내역만 표시되도록 수정.
+  - **차단 IP 호출 내역 `clientIp` 필터 연동 (`BlockedIpsPanel.tsx`, `apiCallLogService.ts`, `apiCallLog.ts`, API 로그 프록시 라우트)**: 차단 IP별 호출 내역 모달 조회 시 통합 검색 `query` 대신 `clientIp` 파라미터를 전달해 요청 본문·오류 메시지·유사 IP가 섞이지 않고 해당 IP의 실제 요청 내역만 표시되도록 수정.
 
 ### v1.2.5-SNAPSHOT / v1.4.6 (2026-11-30)
 
 - **백엔드 서버 (`MootPrint-Server` v1.2.5-SNAPSHOT)**:
-  - **IP 자동 차단 및 어드민 차단 관리 (`IpBlockFilter`, `IpBlockService`, `IpBlockConfig`, `AdminBlockedIpV2Controller`, `BlockedIp`, `V4__blocked_ips.sql`)**: 스캐너 User-Agent·민감 경로·미인증 반복 `404`/`405`(60초 10회) 요청을 자동 차단(`403 IP_BLOCKED`)하고, 신뢰 프록시 기반 `X-Real-IP` 우선 클라이언트 IP 추출 및 `GET/POST/DELETE /api/v2/admin/blocked-ips` 관리 API를 추가.
+  - **IP 자동 차단 및 어드민 차단 관리 (`IpBlockFilter`, `IpBlockService`, `IpBlockConfig`, `AdminBlockedIpV2Controller`, `BlockedIp`, `V4__blocked_ips.sql`)**: 스캐너 User-Agent·민감 경로·미인증 반복 `404`/`405`(60초 10회) 요청을 자동 차단(`403 IP_BLOCKED`)하고, 신뢰 프록시 기반 `X-Real-IP` 우선 클라이언트 IP 추출 및 차단 IP 조회·등록·해제 관리 API를 추가.
   - **HTTP 메서드 오류 응답 개선 (`GlobalExceptionHandler`)**: 지원하지 않는 HTTP 메서드 요청 시 `500 INTERNAL_ERROR` 대신 `405 METHOD_NOT_ALLOWED`를 반환하도록 수정.
-  - **어드민 로그 조회 API 필터 확장 (`ApiCallLogService`)**: `includeAdminLogApis=false` 조회 시 `GET /api/v2/admin/blocked-ips` 목록 조회 호출도 함께 제외하도록 보완 (`POST`/`DELETE` 변경 이력은 유지).
+  - **어드민 로그 조회 API 필터 확장 (`ApiCallLogService`)**: `includeAdminLogApis=false` 조회 시 어드민 차단 IP 목록 조회(`GET`) 호출도 함께 제외하도록 보완 (`POST`/`DELETE` 변경 이력은 유지).
 - **관리자 웹 (`MootPrint-Admin` v1.4.6)**:
-  - **진단 로그 관리 내 차단 IP 관리 탭 추가 (`BlockedIpsPanel.tsx`, `blockedIpService.ts`, `/api/blocked-ips/*`, `ApiLogsPanel.tsx`, `LocalLogsPanel.tsx`, `logs/page.tsx`)**: `/logs` 페이지에 `차단 IP` 탭을 추가해 차단된 IP 목록·사유별 필터·수동 등록·해제 확인 모달, 차단 IP별 API 호출 내역 모달, `API 로그` 상세 모달과의 상호 이동(`이 IP 차단` / `API 로그 탭에서 열기`) 및 `어드민/차단 IP 로그 조회 API 포함` 필터·`로컬 로그` 입력 문구 간소화를 구현.
+  - **진단 로그 관리 내 차단 IP 관리 탭 추가 (`BlockedIpsPanel.tsx`, `blockedIpService.ts`, 차단 IP 프록시 라우트, `ApiLogsPanel.tsx`, `LocalLogsPanel.tsx`, `logs/page.tsx`)**: `/logs` 페이지에 `차단 IP` 탭을 추가해 차단된 IP 목록·사유별 필터·수동 등록·해제 확인 모달, 차단 IP별 API 호출 내역 모달, `API 로그` 상세 모달과의 상호 이동(`이 IP 차단` / `API 로그 탭에서 열기`) 및 `어드민/차단 IP 로그 조회 API 포함` 필터·`로컬 로그` 입력 문구 간소화를 구현.
 
 ### v2.5.0 / v1.2.4-SNAPSHOT (2026-11-29)
 
@@ -200,18 +200,18 @@ flowchart TD
   - **배터리 최적화 해제 팝업 복원 (`MainActivity`)**: 전경·백그라운드·신체 활동 권한 이후 단계로 배터리 최적화 해제 안내 및 시스템 `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` 다이얼로그를 연결하고, 거부 시 앱 설정 폴백(`SettingsReturnTarget.BATTERY_OPTIMIZATION`) 및 대화형 v2 재인증 순서를 조율
   - **서버 위치 이력 커서 Pull, 무중복 병합 및 동기화 진행 UI (`LocationHistorySyncWorker`, `LocationHistorySyncStore`, `LocationHistoryMerger`, `MainActivity`, `MapActivity`, `MapViewModel`)**: 로그인·v2 세션 복구·앱 시작 시 백그라운드 `WorkManager`(명시적 로그인 시 `REPLACE`)로 1,000건씩 서버 이력을 오름차순 Pull해 `serverId`(`UNIQUE(ownerKey, serverId)`) 및 기존 로컬 기록 연결(`±1초`·좌표 허용 오차)로 중복 없이 병합하고, 401 토큰 갱신 재시도·중지/취소 재시도 보호·중간 로그아웃/계정 전환 가드를 적용. 동기화 진행 시 `MainActivity` 사용자 카드 내 실시간 진행 건수·1회성 시작/완료 토스트와 `MapActivity` 상단 `LinearProgressIndicator`·`"동기화 중…"` 안내 및 실시간 지도 갱신을 제공
 - **백엔드 서버 (`MootPrint-Server` v1.2.4-SNAPSHOT)**:
-  - **커서 기반 위치 동기화 API (`LocationV2Controller`, `LocationService`, `LocationRepository`, `LocationSyncDtos`, `ApiCallLoggingFilter`)**: `GET /api/v2/locations/sync?afterId={id}&limit={size}` 엔드포인트를 추가해 `ROLE_USER` JWT 기반 본인 위치 기록을 최대 1,000건 단위 키셋 페이지네이션으로 제공하고, `ApiCallLoggingFilter`에서 해당 경로의 응답 메모리 버퍼링을 제외
+  - **커서 기반 위치 동기화 API (`LocationV2Controller`, `LocationService`, `LocationRepository`, `LocationSyncDtos`, `ApiCallLoggingFilter`)**: 커서 기반 위치 동기화 엔드포인트를 추가해 `ROLE_USER` JWT 기반 본인 위치 기록을 최대 1,000건 단위 키셋 페이지네이션으로 제공하고, `ApiCallLoggingFilter`에서 해당 경로의 응답 메모리 버퍼링을 제외
 
 ### v1.2.3-SNAPSHOT / v1.4.4 (2026-11-29)
 
 - **Android 앱 (`MootPrint` - `feature/diagnostic-log-upload`)**:
-  - **매일 00시 로컬 진단 로그 자동 업로드 (`DiagnosticLogUploadScheduler`, `DiagnosticLogUploadWorker`, `DiagnosticLogUploadStore`, `LocationDiagnosticLogger`)**: 매일 로컬 `00:01~00:05` `WorkManager`(`NetworkType.CONNECTED`) 체인으로 전일 및 최근 7일 내 미전송 로그 파일을 `POST /api/v2/logs/diagnostic`으로 업로드. MediaStore(`Downloads/MootPrint/`) 및 앱 외부 `logs/` 폴백 읽기와 `401` 시 JWT 토큰 갱신 재시도를 지원하며, `MainActivity`·`BootReceiver`와 생명주기를 연동
+  - **매일 00시 로컬 진단 로그 자동 업로드 (`DiagnosticLogUploadScheduler`, `DiagnosticLogUploadWorker`, `DiagnosticLogUploadStore`, `LocationDiagnosticLogger`)**: 매일 로컬 `00:01~00:05` `WorkManager`(`NetworkType.CONNECTED`) 체인으로 전일 및 최근 7일 내 미전송 로그 파일을 서버 진단 로그 업로드 API로 업로드. MediaStore(`Downloads/MootPrint/`) 및 앱 외부 `logs/` 폴백 읽기와 `401` 시 JWT 토큰 갱신 재시도를 지원하며, `MainActivity`·`BootReceiver`와 생명주기를 연동
 - **백엔드 서버 (`MootPrint-Server` v1.2.3-SNAPSHOT)**:
   - **진단 로그 저장 및 어드민 다운로드 API (`DiagnosticLogService`, `DiagnosticLogV2Controller`, `AdminDiagnosticLogV2Controller`)**: 인증 사용자별 `logs/local/{정제된이름}_{userId}/` 디렉토리에 원자적 파일 저장(최대 5MB, `413` 예외 처리)을 구현하고, 어드민 목록 조회·개별 `.txt` 다운로드·선택 일자 `.zip` 스트리밍 다운로드 API를 추가
   - **API 호출 로그 기록 및 어드민 조회 API (`ApiCallLoggingFilter`, `ApiCallLogService`, `AdminApiCallLogV2Controller`)**: 전체 HTTP 요청/응답(요청자 정보, method/endpoint, 마스킹·요약된 파라미터/바디, 상태 코드, 성공 여부, 소요 시간, 오류 정보)을 `logs/api/yyyy-MM-dd.jsonl`에 저장하고, 날짜 목록·필터링 조회·원본 `.jsonl` 다운로드 API를 추가
 - **관리자 웹 (`MootPrint-Admin` v1.4.4)**:
-  - **사용자별 진단 로그 관리 페이지 (`/logs`, `/api/logs/*`, `Header.tsx`, `stats/page.tsx`)**: 사용자 ID 검색 기반 로그 목록 조회, 개별 및 다중 선택 ZIP 다운로드 기능을 추가하고, 헤더 반응형 레이아웃(`지역 통계`·`진단 로그` 그룹 줄바꿈, 입력칸 최소 너비, 플레이스홀더 통일) 및 `/stats`·`/logs` 드래그 방지(`select-none`)를 적용
-  - **진단 로그 탭 전환(`API 로그` / `로컬 로그`) 및 API 호출 로그 뷰어 (`ApiLogsPanel.tsx`, `LocalLogsPanel.tsx`, `/api/api-logs/*`)**: `/logs` 페이지에 `API 로그`·`로컬 로그` 전환 탭을 도입하고, 날짜별 API 호출 내역 검색·필터링·상세 `<dialog>` 모달·`.jsonl` 원본 다운로드 기능을 추가
+  - **사용자별 진단 로그 관리 페이지 (`/logs`, 진단 로그 프록시 라우트, `Header.tsx`, `stats/page.tsx`)**: 사용자 ID 검색 기반 로그 목록 조회, 개별 및 다중 선택 ZIP 다운로드 기능을 추가하고, 헤더 반응형 레이아웃(`지역 통계`·`진단 로그` 그룹 줄바꿈, 입력칸 최소 너비, 플레이스홀더 통일) 및 `/stats`·`/logs` 드래그 방지(`select-none`)를 적용
+  - **진단 로그 탭 전환(`API 로그` / `로컬 로그`) 및 API 호출 로그 뷰어 (`ApiLogsPanel.tsx`, `LocalLogsPanel.tsx`, API 로그 프록시 라우트)**: `/logs` 페이지에 `API 로그`·`로컬 로그` 전환 탭을 도입하고, 날짜별 API 호출 내역 검색·필터링·상세 `<dialog>` 모달·`.jsonl` 원본 다운로드 기능을 추가
 
 ### v2.4.0 (2026-11-28)
 
@@ -277,7 +277,7 @@ flowchart TD
   - `MainActivity`: 최신 앱 버전 확인 시 `-release.apk` 파일만 비교하도록 정규식 개선.
 - **백엔드 서버 (MootPrint-Server) v1.2.2-SNAPSHOT)**:
   - `RegionSpatialIndex`: Jackson Streaming API(`JsonParser`) 기반 Feature 단위 파싱으로 GeoJSON 로딩 시 힙 메모리 사용량 절감(`OutOfMemoryError` 해결).
-  - `RegionStatsBatchService` / `AdminRegionStatsV2Controller`: 수동 집계 비동기 실행(`202 Accepted`) 및 상태 조회 엔드포인트(`/recompute/status`) 추가.
+  - `RegionStatsBatchService` / `AdminRegionStatsV2Controller`: 수동 집계 비동기 실행(`202 Accepted`) 및 상태 조회 API 추가.
 - **관리자 웹 (MootPrint-Admin v1.4.3)**:
   - `/stats` 페이지 및 `RegionStatsMap.tsx` 추가: TopoJSON 경량화 + Naver Map v3 전환.
   - 지역 목록 정렬 기준(`방문 > 경유 > 미방문`, `체류일 > 체류시간 > 코드`) 적용, 목록 내 `#{num}` 순번 표시, 조회 시 최상단 정렬 지역 기본 선택.
