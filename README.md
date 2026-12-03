@@ -174,8 +174,7 @@ flowchart TD
 
 ### v1.2.7-SNAPSHOT (2026-12-03)
 - **백엔드 서버 (`MootPrint-Server` v1.2.7-SNAPSHOT)**:
-  - 해킹 및 스캐닝 차단 경로 추가 (`/ajax/render`, `/rest/api/1.0`, `/docs/api.json`, `/uploads`, `/files`, `/v2/api-docs`, `/v3/api-docs`, `/swagger-ui`, `/swagger-ui.html`, `/graphql`, `/.aws`, `/.ssh`, `/.kube`, `/docker-compose.yml`, `/Dockerfile`, `/phpmyadmin`, `/pma`, `/HNAP1`, `/boaform`)
-  - `POST /` 요청 즉시 자동 차단(`403 IP_BLOCKED`) 추가
+  - 해킹 및 스캐닝 차단 경로 및 자동 차단 규칙 추가
 
 ### v1.2.6-SNAPSHOT / v1.4.7 (2026-12-01)
 
