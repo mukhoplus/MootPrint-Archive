@@ -20,7 +20,7 @@ flowchart TD
         UI_App["MapActivity / StatsActivity\n(Naver Map / Google Maps)"]
     end
 
-    subgraph Server ["백엔드 서버 (MootPrint-Server v1.2.6-SNAPSHOT)"]
+    subgraph Server ["백엔드 서버 (MootPrint-Server v1.2.7-SNAPSHOT)"]
         ApiLogFilter["ApiCallLoggingFilter\n(전체 요청/응답·요청자 캡처)"] --> IpBlockFilter["IpBlockFilter\n(스캐너·민감경로·반복 404 IP 차단)"]
         IpBlockFilter --> AuthFilter["Security / JWT / AdminApiKeyAuthFilter"]
         AuthFilter --> Controller["Location / Stats / DiagnosticLog / ApiLog / BlockedIp V2 Controllers"]
@@ -97,7 +97,7 @@ flowchart TD
 
 모바일 클라이언트로부터 실시간 및 배치 위치 데이터를 수신하고 무결성을 검증하여 영구 보관하며, 관리자 및 클라이언트의 조회를 담당합니다.
 
-- **버전**: `1.2.6-SNAPSHOT`
+- **버전**: `1.2.7-SNAPSHOT`
 - **기술 스택**: Spring Boot 3.4.1, Kotlin, Spring Data JPA, MySQL 8.0+, Spring Security
 
 ### 2.1 핵심 기능 및 아키텍처
@@ -171,6 +171,11 @@ flowchart TD
 ---
 
 ## 📋 4. 주요 변경 이력 (Version History)
+
+### v1.2.7-SNAPSHOT (2026-12-03)
+- **백엔드 서버 (`MootPrint-Server` v1.2.7-SNAPSHOT)**:
+  - 해킹 및 스캐닝 차단 경로 추가 (`/ajax/render`, `/rest/api/1.0`, `/docs/api.json`, `/uploads`, `/files`, `/v2/api-docs`, `/v3/api-docs`, `/swagger-ui`, `/swagger-ui.html`, `/graphql`, `/.aws`, `/.ssh`, `/.kube`, `/docker-compose.yml`, `/Dockerfile`, `/phpmyadmin`, `/pma`, `/HNAP1`, `/boaform`)
+  - `POST /` 요청 즉시 자동 차단(`403 IP_BLOCKED`) 추가
 
 ### v1.2.6-SNAPSHOT / v1.4.7 (2026-12-01)
 
