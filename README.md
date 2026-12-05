@@ -12,7 +12,7 @@ MootPrint는 사용자의 이동 경로와 상태(배터리, 충전 여부, 네�
 
 ```mermaid
 flowchart TD
-    subgraph Client ["Android 모바일 클라이언트 (MootPrint v2.5.0)"]
+    subgraph Client ["Android 모바일 클라이언트 (MootPrint v2.5.1)"]
         Sensors["GPS / Network / Activity Recognition"] --> Tracker["HybridLocationManager\n(15분 정시 무조건 + 5분 조건부)"]
         Tracker --> RoomDB["Room Database v4\n(ownerKey 격리, serverId 유니크, timezoneOffset)"]
         RoomDB --> SyncEngine["LocationRepository & LocationHistorySyncWorker\n(업로드 + 커서 기반 이력 Pull)"]
@@ -59,13 +59,13 @@ flowchart TD
 
 사용자의 일상 이동 경로를 배터리 소모를 최소화하면서 누락 없이 정밀 수집하는 모바일 클라이언트입니다.
 
-- **버전**: `2.5.0` (`versionCode 20`)
+- **버전**: `2.5.1` (`versionCode 21`)
 - **타깃 SDK**: Android SDK 36 (Min SDK 26)
 
 ### 1.1 핵심 기능 및 추적 메커니즘
 
 - **하이브리드 위치 추적 시스템**:
-  - **15분 단위 정시 필수 기록 (00, 15, 30, 45분)**: 알람 슬롯(`scheduled_at`) 기준으로 Doze 지연이 발생해도 정시 기록으로 자동 승격. 완전 정지 상태(`!isMoving && !hasMoved`)에서는 신뢰 가능한 OS 캐시(`CACHE_STATIC`)를 우선 기록하여 GNSS 기동을 생략하고, 이동 중이거나 GPS 수신 실패 시에는 OS 최근 위치 캐시(`lastLocation` $\rightarrow$ `getLastKnownLocation`) 폴백까지 수행해 기록 정합성 보장.
+  - **15분 단위 정시 필수 기록 (00, 15, 30, 45분)**: 알람 슬롯(`scheduled_at`) 기준으로 Doze 지연이 발생해도 정시 기록으로 자동 승격. 완전 정지 상태(`!isMoving && !hasMoved`)에서는 신뢰 가능한 OS 캐시(`CACHE_STATIC`)를 우선 기록하여 GNSS 기동을 생략하되, 유의미한 이동(`> 50m`) 또는 네트워크·Wi-Fi BSSID 전환 직후 스탈/캐시 폴백으로 저장된 경우에는 기준점 확정을 보류(`UNVERIFIED_BASELINE`)하고 다음 정지 15분 슬롯에서 최대 2회까지 신선한 좌표를 보정 측위하여 도착 전 좌표 고착을 방지. 이동 중이거나 GPS 수신 실패 시에는 OS 최근 위치 캐시(`lastLocation` $\rightarrow$ `getLastKnownLocation`) 폴백까지 수행해 기록 정합성 보장.
   - **5분 단위 조건부 기록 (05, 10, 20, 25분 등)**: `Activity Recognition API`와 OS 패시브 위치를 조합하여 실제 이동 중(지하철 등 포함)일 때만 수집. `Still_ENTER` 누락 고착을 막기 위해 활동별 TTL(`IN_VEHICLE` 20분, `ON_BICYCLE` 15분, `WALKING`/`RUNNING` 10분) 및 신뢰 실측 연속 2회 정지 자동 해제를 적용하며, 도보 중 동일 비종량제 Wi-Fi BSSID 유지 및 오차 보정 유효 거리(`EffectiveDist`)로 실내 드리프트와 중복 저장을 방지.
   - 실제 이동 중(`moving=true`) 미갱신·저정밀 캐시 수신 시 2차 GNSS(15s) $\rightarrow$ 3차 BALANCED(7s) $\rightarrow$ 4차 능동 FLP+`LocationManager` 병렬 폴백(10초)을 순차 시도하며, 정지 직후(`moving=false, hasMoved=true`) 슬롯에서는 재측위 루프를 생략.
 - **백그라운드 생명주기 및 절전 최적화 대응**:
@@ -171,6 +171,11 @@ flowchart TD
 ---
 
 ## 📋 4. 주요 변경 이력 (Version History)
+
+### v2.5.1 (2026-12-05)
+
+- **Android 앱 (`MootPrint` v2.5.1)**:
+  - **귀가·장소 이동 직후 스탈 폴백의 `CACHE_STATIC` 고착 방지 (`LocationWorker`, `DuplicatePreventionHelper`)**: 백그라운드 측위 스로틀링 등으로 유의미한 이동(`> 50m`) 또는 네트워크·Wi-Fi BSSID 전환 직후 스탈/캐시 폴백 좌표가 저장될 때 새 `wifiBssid` 확정을 보류(`last_baseline_unverified`)하도록 수정(동일 장소 `<= 50m` 실내 단거리 이동은 기존 `CACHE_STATIC` 유지). 이후 정지 15분 정기 슬롯에서 백그라운드 쿼터 회복 후 신선한 좌표(`age <= 60s` 및 기존 캐시보다 최신 시각)를 최대 2회까지 보정 측위(`UNVERIFIED_BASELINE`)하고, 깊은 지하 등 완전 음영 구역에서는 2회 상한 도달 시 기준점을 확정해 배터리 소모를 방지. 또한 일반 `CACHE_UNTRUSTED` 단발 `BALANCED` 측위에서도 동결된 동일 시각 캐시(`SAME`) 반환을 배제하도록 신선도 검증을 보강
 
 ### v1.2.7-SNAPSHOT (2026-12-03)
 - **백엔드 서버 (`MootPrint-Server` v1.2.7-SNAPSHOT)**:
