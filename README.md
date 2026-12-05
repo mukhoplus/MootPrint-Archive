@@ -12,7 +12,7 @@ MootPrint는 사용자의 이동 경로와 상태(배터리, 충전 여부, 네�
 
 ```mermaid
 flowchart TD
-    subgraph Client ["Android 모바일 클라이언트 (MootPrint v2.5.1)"]
+    subgraph Client ["Android 모바일 클라이언트 (MootPrint v2.5.2)"]
         Sensors["GPS / Network / Activity Recognition"] --> Tracker["HybridLocationManager\n(15분 정시 무조건 + 5분 조건부)"]
         Tracker --> RoomDB["Room Database v4\n(ownerKey 격리, serverId 유니크, timezoneOffset)"]
         RoomDB --> SyncEngine["LocationRepository & LocationHistorySyncWorker\n(업로드 + 커서 기반 이력 Pull)"]
@@ -59,7 +59,7 @@ flowchart TD
 
 사용자의 일상 이동 경로를 배터리 소모를 최소화하면서 누락 없이 정밀 수집하는 모바일 클라이언트입니다.
 
-- **버전**: `2.5.1` (`versionCode 21`)
+- **버전**: `2.5.2` (`versionCode 22`)
 - **타깃 SDK**: Android SDK 36 (Min SDK 26)
 
 ### 1.1 핵심 기능 및 추적 메커니즘
@@ -67,7 +67,7 @@ flowchart TD
 - **하이브리드 위치 추적 시스템**:
   - **15분 단위 정시 필수 기록 (00, 15, 30, 45분)**: 알람 슬롯(`scheduled_at`) 기준으로 Doze 지연이 발생해도 정시 기록으로 자동 승격. 완전 정지 상태(`!isMoving && !hasMoved`)에서는 신뢰 가능한 OS 캐시(`CACHE_STATIC`)를 우선 기록하여 GNSS 기동을 생략하되, 유의미한 이동(`> 50m`) 또는 네트워크·Wi-Fi BSSID 전환 직후 스탈/캐시 폴백으로 저장된 경우에는 기준점 확정을 보류(`UNVERIFIED_BASELINE`)하고 다음 정지 15분 슬롯에서 최대 2회까지 신선한 좌표를 보정 측위하여 도착 전 좌표 고착을 방지. 이동 중이거나 GPS 수신 실패 시에는 OS 최근 위치 캐시(`lastLocation` $\rightarrow$ `getLastKnownLocation`) 폴백까지 수행해 기록 정합성 보장.
   - **5분 단위 조건부 기록 (05, 10, 20, 25분 등)**: `Activity Recognition API`와 OS 패시브 위치를 조합하여 실제 이동 중(지하철 등 포함)일 때만 수집. `Still_ENTER` 누락 고착을 막기 위해 활동별 TTL(`IN_VEHICLE` 20분, `ON_BICYCLE` 15분, `WALKING`/`RUNNING` 10분) 및 신뢰 실측 연속 2회 정지 자동 해제를 적용하며, 도보 중 동일 비종량제 Wi-Fi BSSID 유지 및 오차 보정 유효 거리(`EffectiveDist`)로 실내 드리프트와 중복 저장을 방지.
-  - 실제 이동 중(`moving=true`) 미갱신·저정밀 캐시 수신 시 2차 GNSS(15s) $\rightarrow$ 3차 BALANCED(7s) $\rightarrow$ 4차 능동 FLP+`LocationManager` 병렬 폴백(10초)을 순차 시도하며, 정지 직후(`moving=false, hasMoved=true`) 슬롯에서는 재측위 루프를 생략.
+  - 실제 이동 중(`moving=true`) 1차 측위가 실패하거나 미갱신·저정밀 캐시 수신 시 백그라운드 상태라면 재측위 수행 동안만 한시적으로 `FOREGROUND_SERVICE_TYPE_LOCATION` 포그라운드 승격(`setForeground`)을 적용해 OS 위치 스로틀링을 우회한 뒤 2차 GNSS(15s) $\rightarrow$ 3차 BALANCED(7s) $\rightarrow$ 4차 능동 FLP+`LocationManager` 병렬 폴백(10초)을 순차 시도하며, 정지 직후(`moving=false, hasMoved=true`) 슬롯에서는 재측위 루프를 생략.
 - **백그라운드 생명주기 및 절전 최적화 대응**:
   - `Exact Alarm` $\rightarrow$ `WorkManager` 백업 체인 전환 지원.
   - 신규 설치·재로그인 직후 즉시 1회 초기 기록(`START_TRACKING`) 및 권한/GPS 미준비(`ENV_NOT_READY`) 상태에서도 알람 체인을 유지하다 환경 준비 즉시 기록(`ENV_READY`) 복구 지원.
@@ -171,6 +171,11 @@ flowchart TD
 ---
 
 ## 📋 4. 주요 변경 이력 (Version History)
+
+### v2.5.2 (2026-12-05)
+
+- **Android 앱 (`MootPrint` v2.5.2)**:
+  - **이동 중 재측위 시 한시적 포그라운드 승격 (`LocationWorker`, `AndroidManifest.xml`, `LocationDiagnosticLogger`)**: `isMoving == true`이고 앱이 백그라운드에 있는 상태에서 1차 측위가 실패(`null`)하거나 스탈(`>60s`)·저정밀(`>=100m`)로 재측위가 필요한 경우에 한해 WorkManager `SystemForegroundService`(`FOREGROUND_SERVICE_TYPE_LOCATION`)로 잠깐 승격(`setForeground`)하여 OS 백그라운드 위치 스로틀링을 우회한 뒤 고정밀 GNSS를 재측위하고, 워커 종료와 함께 알림을 즉시 해제하도록 개선 (정지 중 또는 1차에서 신선한 좌표를 이미 확보한 경우에는 승격·알림 노출 없음, 승격 결과 `fg=OK`/`ERR` 진단 로그 추가)
 
 ### v2.5.1 (2026-12-05)
 
