@@ -20,16 +20,16 @@ flowchart TD
         UI_App["MapActivity / StatsActivity\n(Naver Map / Google Maps)"]
     end
 
-    subgraph Server ["백엔드 서버 (MootPrint-Server v1.2.7-SNAPSHOT)"]
-        ApiLogFilter["ApiCallLoggingFilter\n(전체 요청/응답·요청자 캡처)"] --> IpBlockFilter["IpBlockFilter\n(스캐너·민감경로·반복 404 IP 차단)"]
+    subgraph Server ["백엔드 서버 (MootPrint-Server v1.2.8-SNAPSHOT)"]
+        ApiLogFilter["ApiCallLoggingFilter\n(전체 요청/응답·요청자 캡처)"] --> IpBlockFilter["IpBlockFilter\n(DB 규칙 캐시 기반 스캐너·민감경로·반복 404 IP 차단)"]
         IpBlockFilter --> AuthFilter["Security / JWT / AdminApiKeyAuthFilter"]
-        AuthFilter --> Controller["Location / Stats / DiagnosticLog / ApiLog / BlockedIp V2 Controllers"]
+        AuthFilter --> Controller["Location / Stats / DiagnosticLog / ApiLog / BlockedIp / BlockRule V2 Controllers"]
         Controller --> Service["LocationService\n(중복 방지, Instant 정렬, 커서 동기화)"]
         Controller --> StatsSvc["RegionStatsService & RegionStatsBatchService\n(Jackson Streaming 인덱스 + 비동기 배치)"]
         Controller --> LogSvc["DiagnosticLogService\n(logs/local/{사용자이름}_{userId}/ 원자적 저장)"]
         ApiLogFilter --> ApiLogSvc["ApiCallLogService\n(logs/api/yyyy-MM-dd.jsonl 저장·마스킹)"]
         Controller --> ApiLogSvc
-        Service --> MySQL[("MySQL DB\n(location, region_visit_stats, blocked_ips)")]
+        Service --> MySQL[("MySQL DB\n(location, region_visit_stats, blocked_ips, block_rules)")]
         StatsSvc --> MySQL
         IpBlockFilter --> MySQL
         TimeHelper["LocationTimeHelper\n(기기 로컬 시각 + timezone_offset)"] -.-> Service
@@ -97,7 +97,7 @@ flowchart TD
 
 모바일 클라이언트로부터 실시간 및 배치 위치 데이터를 수신하고 무결성을 검증하여 영구 보관하며, 관리자 및 클라이언트의 조회를 담당합니다.
 
-- **버전**: `1.2.7-SNAPSHOT`
+- **버전**: `1.2.8-SNAPSHOT`
 - **기술 스택**: Spring Boot 3.4.1, Kotlin, Spring Data JPA, MySQL 8.0+, Spring Security
 
 ### 2.1 핵심 기능 및 아키텍처
@@ -132,6 +132,10 @@ flowchart TD
   - `IpBlockFilter`가 `Ordered.HIGHEST_PRECEDENCE + 1`로 동작하며, 신뢰 프록시 검증 후 `X-Real-IP` 우선(미존재 시 `X-Forwarded-For` 우측 끝 IP 폴백)으로 클라이언트 IP를 식별.
   - 스캐너 User-Agent, 민감 경로, 미인증 반복 `404`/`405` 응답(60초 내 10회, 일부 기본 정적 경로 제외)을 탐지해 인메모리 캐시와 `blocked_ips` 테이블에 영구 차단(`403 IP_BLOCKED`)을 기록하며, 어드민 API 경로와 화이트리스트 IP는 우회.
   - 어드민 차단 IP 관리 API(`X-Admin-Api-Key` 인증)로 차단 IP 검색·필터링·수동 등록(만료 시각 지정 지원)·해제를 제공하고, `GlobalExceptionHandler`에서 `HttpRequestMethodNotSupportedException`을 `405 METHOD_NOT_ALLOWED`로 반환.
+- **차단 규칙 DB 관리 (`BlockRule`, `BlockRuleRepository`, `AdminBlockRuleV2Controller`, `IpBlockService`, `V5__block_rules.sql`)**:
+  - 스캐너 User-Agent·민감 경로·쿼리·확장자 패턴을 코드 상수 대신 `block_rules` 테이블(`rule_type`, `pattern`, `enabled`, `description`)로 관리하고, 서버 기동 시 테이블이 비어 있을 때만 기본 규칙을 1회 시딩.
+  - 활성 규칙을 불변 스냅샷(`@Volatile`)으로 메모리에 유지하며, 어드민 API로 규칙을 추가·수정·삭제하면 트랜잭션 커밋 직후 캐시를 교체해 재시작 없이 즉시 반영 (단일 서버 기준).
+  - 어드민 규칙 관리 API는 기존 `/api/v2/admin/**` 규칙(`X-Admin-Api-Key` + `ROLE_ADMIN`)으로 보호. 패턴은 소문자로 정규화하고 최소 길이·형식을 검증하며, 앱 정상 경로·일반 User-Agent와 충돌하는 패턴은 `400`으로 거부, 중복은 `409`로 응답. 규칙 관리 API 호출은 `includeAdminLogApis=false` 조회 시 제외.
 
 ---
 
@@ -181,6 +185,11 @@ flowchart TD
 
 - **Android 앱 (`MootPrint` v2.5.1)**:
   - **귀가·장소 이동 직후 스탈 폴백의 `CACHE_STATIC` 고착 방지 (`LocationWorker`, `DuplicatePreventionHelper`)**: 백그라운드 측위 스로틀링 등으로 유의미한 이동(`> 50m`) 또는 네트워크·Wi-Fi BSSID 전환 직후 스탈/캐시 폴백 좌표가 저장될 때 새 `wifiBssid` 확정을 보류(`last_baseline_unverified`)하도록 수정(동일 장소 `<= 50m` 실내 단거리 이동은 기존 `CACHE_STATIC` 유지). 이후 정지 15분 정기 슬롯에서 백그라운드 쿼터 회복 후 신선한 좌표(`age <= 60s` 및 기존 캐시보다 최신 시각)를 최대 2회까지 보정 측위(`UNVERIFIED_BASELINE`)하고, 깊은 지하 등 완전 음영 구역에서는 2회 상한 도달 시 기준점을 확정해 배터리 소모를 방지. 또한 일반 `CACHE_UNTRUSTED` 단발 `BALANCED` 측위에서도 동결된 동일 시각 캐시(`SAME`) 반환을 배제하도록 신선도 검증을 보강
+
+### v1.2.8-SNAPSHOT (2026-12-06)
+- **백엔드 서버 (`MootPrint-Server` v1.2.8-SNAPSHOT)**:
+  - 스캐닝 의심 경로 및 스캐너 User-Agent 차단 기준 보강, 대소문자 불일치로 매칭되지 않던 기존 규칙 수정
+  - 차단 규칙(스캐너 User-Agent·민감 경로·쿼리·확장자)을 DB(`block_rules`)로 관리하고 어드민 API로 즉시 반영하도록 변경 (`V5__block_rules.sql` 추가, 기본 규칙은 빈 테이블일 때만 시딩)
 
 ### v1.2.7-SNAPSHOT (2026-12-03)
 - **백엔드 서버 (`MootPrint-Server` v1.2.7-SNAPSHOT)**:
