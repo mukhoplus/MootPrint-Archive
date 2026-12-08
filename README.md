@@ -12,7 +12,7 @@ MootPrint는 사용자의 이동 경로와 상태(배터리, 충전 여부, 네�
 
 ```mermaid
 flowchart TD
-    subgraph Client ["Android 모바일 클라이언트 (MootPrint v2.6.0)"]
+    subgraph Client ["Android 모바일 클라이언트 (MootPrint v2.6.1)"]
         Sensors["GPS / Network / Activity Recognition"] --> Tracker["HybridLocationManager\n(15분 정시 무조건 + 5분 조건부)"]
         Tracker --> RoomDB["Room Database v4\n(ownerKey 격리, serverId 유니크, timezoneOffset)"]
         RoomDB --> SyncEngine["LocationRepository & LocationHistorySyncWorker\n(업로드 + 커서 기반 이력 Pull)"]
@@ -64,7 +64,7 @@ flowchart TD
 
 사용자의 일상 이동 경로를 배터리 소모를 최소화하면서 누락 없이 정밀 수집하는 모바일 클라이언트입니다.
 
-- **버전**: `2.6.0` (`versionCode 24`)
+- **버전**: `2.6.1` (`versionCode 25`)
 - **타깃 SDK**: Android SDK 36 (Min SDK 26)
 
 ### 1.1 핵심 기능 및 추적 메커니즘
@@ -189,6 +189,14 @@ flowchart TD
 ---
 
 ## 📋 4. 주요 변경 이력 (Version History)
+
+### v2.6.1 (2026-12-09)
+
+- **Android 앱 (`MootPrint` v2.6.1, `versionCode 25`)**:
+  - **로그아웃·재로그인 푸시 토큰 동기화 보강 (`AuthRepository`, `AuthSessionManager`, `PushTokenStore`, `PushTokenSyncWorker`, `MootPrintFirebaseMessagingService`, `OnDemandLocationWorker`)**: 로그아웃 시 `AuthSessionManager.logoutV2` 연동·온디맨드 워커 취소·토큰 동기화 상태 초기화를 수행하고, 로그인 시 프로필 저장 완료 직후 예약 및 영속 `force_sync_pending` 플래그(`APP_START` 일반 진입 시 `KEEP` 정책)로 재로그인 시 토큰 재등록 누락(`NO_ACTIVE_DEVICE` 고착)을 해결. 세션과 프로필 간 `publicId` 자가 복구 및 측위·동기화 중 로그아웃/계정 전환 가드를 추가
+  - **재로그인 초기 중복 기록 차단 및 화면 즉시 갱신 (`AuthRepository`, `LocationWorker`, `LocationScheduler`, `LocationRepository`, `MapActivity`)**: 재로그인 시 Room DB의 마지막 기록 시각을 `DuplicatePreventionHelper`에 복원하고, `LocationWorker` 실행 직렬화(`Mutex`) 및 15분 이내 `INITIAL_*` 중복·10초 이내 동일 위치 정시 충돌 스킵 가드를 추가해 로컬·서버 기록 수 불일치를 방지. 위치 저장 및 온디맨드 응답 적재 시 `LocationHistorySyncEvents.notifySynced` 및 `MapActivity.onResume` 갱신을 연동
+- **백엔드 서버 (`MootPrint-Server` v1.3.0-SNAPSHOT 보완)**:
+  - **로그아웃 및 FCM 비활성화 경합 방어 (`AuthV2Service`, `OnDemandLocationService`)**: 미폐기(`revokedAt == null`) 리프레시 토큰 로그아웃 시에만 활성 푸시 토큰을 비활성화하고, FCM 발송 중 `UNREGISTERED` 응답 시 발송에 사용된 토큰과 일치하는 경우에만 비활성화하도록 보강 (트랜잭션 3단계 분리, 조회 read-only 전환, `PESSIMISTIC_WRITE` 동시성 제어 및 `fgStatus` 컬럼 확장 포함)
 
 ### v2.6.0 / v1.3.0-SNAPSHOT / v1.4.9 (2026-12-09)
 
