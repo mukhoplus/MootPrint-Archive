@@ -20,27 +20,29 @@ flowchart TD
         UI_App["MapActivity / StatsActivity\n(Naver Map / Google Maps)"]
     end
 
-    subgraph Server ["백엔드 서버 (MootPrint-Server v1.2.9-SNAPSHOT)"]
+    subgraph Server ["백엔드 서버 (MootPrint-Server v1.3.0-SNAPSHOT)"]
         ApiLogFilter["ApiCallLoggingFilter\n(전체 요청/응답·요청자 캡처)"] --> IpBlockFilter["IpBlockFilter\n(DB 규칙 캐시 기반 스캐너·민감경로·반복 404 IP 차단)"]
         IpBlockFilter --> AuthFilter["Security / JWT / AdminApiKeyAuthFilter"]
-        AuthFilter --> Controller["Location / Stats / DiagnosticLog / ApiLog / BlockedIp / BlockRule V2 Controllers"]
+        AuthFilter --> Controller["Location / Stats / DiagnosticLog / ApiLog / BlockedIp / BlockRule / OnDemand V2 Controllers"]
         Controller --> Service["LocationService\n(중복 방지, Instant 정렬, 커서 동기화)"]
+        Controller --> OnDemandSvc["OnDemandLocationService & FirebaseFcmPushSender\n(FCM High-Priority 발송 · 단발 위치 응답 수집)"]
         Controller --> StatsSvc["RegionStatsService & RegionStatsBatchService\n(Jackson Streaming 인덱스 + 비동기 배치)"]
         Controller --> LogSvc["DiagnosticLogService\n(logs/local/{사용자이름}_{userId}/ 원자적 저장)"]
         ApiLogFilter --> ApiLogSvc["ApiCallLogService\n(logs/api/yyyy-MM-dd.jsonl 저장·마스킹)"]
         Controller --> ApiLogSvc
-        Service --> MySQL[("MySQL DB\n(location, region_visit_stats, blocked_ips, block_rules)")]
+        Service --> MySQL[("MySQL DB\n(location, region_visit_stats, blocked_ips, block_rules, user_push_tokens, on_demand_location_*)")]
+        OnDemandSvc --> MySQL
         StatsSvc --> MySQL
         IpBlockFilter --> MySQL
         TimeHelper["LocationTimeHelper\n(기기 로컬 시각 + timezone_offset)"] -.-> Service
     end
 
-    subgraph Admin ["관리자 웹 앱 (MootPrint-Admin v1.4.8)"]
+    subgraph Admin ["관리자 웹 앱 (MootPrint-Admin v1.4.9)"]
         WebPage["Next.js App Router (React 19)"]
         Proxy["Next.js API Routes (서버 프록시)"]
-        SortEngine["locationService & regionStatsService & diagnosticLogService & apiCallLogService & blockedIpService & blockRuleService"]
+        SortEngine["locationService & regionStatsService & diagnosticLogService & apiCallLogService & blockedIpService & blockRuleService & onDemandLocationService"]
         MapDisplay["NaverMap / RegionStatsMap (TopoJSON)"]
-        CardDisplay["LocationCard / Stats Sidebar / API·Local·Blocked IP Tabs"]
+        CardDisplay["LocationCard / Stats Sidebar / API·Local·Blocked IP·On-Demand Tabs"]
 
         WebPage --> Proxy
         Proxy --> Controller
@@ -51,6 +53,7 @@ flowchart TD
 
     SyncEngine -- "REST API (위치 저장 · 커서 동기화)" --> ApiLogFilter
     DiagLog -- "Multipart 업로드 (진단 로그)" --> ApiLogFilter
+    OnDemandSvc -. "FCM High-Priority Data Message" .-> Client
 ```
 
 ---
@@ -97,8 +100,8 @@ flowchart TD
 
 모바일 클라이언트로부터 실시간 및 배치 위치 데이터를 수신하고 무결성을 검증하여 영구 보관하며, 관리자 및 클라이언트의 조회를 담당합니다.
 
-- **버전**: `1.2.9-SNAPSHOT`
-- **기술 스택**: Spring Boot 3.4.1, Kotlin, Spring Data JPA, MySQL 8.0+, Spring Security
+- **버전**: `1.3.0-SNAPSHOT`
+- **기술 스택**: Spring Boot 3.5.3, Kotlin, Spring Data JPA, MySQL 8.0+, Spring Security, Firebase Admin SDK
 
 ### 2.1 핵심 기능 및 아키텍처
 
@@ -136,6 +139,10 @@ flowchart TD
   - 스캐너 User-Agent·민감 경로·쿼리·확장자 패턴을 코드 상수 대신 `block_rules` 테이블(`rule_type`, `pattern`, `enabled`, `description`)로 관리하고, 서버 기동 시 테이블이 비어 있을 때만 기본 규칙을 1회 시딩.
   - 활성 규칙을 불변 스냅샷(`@Volatile`)으로 메모리에 유지하며, 어드민 API로 규칙을 추가·수정·삭제하면 트랜잭션 커밋 직후 캐시를 교체해 재시작 없이 즉시 반영 (단일 서버 기준).
   - 어드민 규칙 관리 API는 기존 `/api/v2/admin/**` 규칙(`X-Admin-Api-Key` + `ROLE_ADMIN`)으로 보호. 패턴은 소문자로 정규화하고 최소 길이·형식을 검증하며, 앱 정상 경로·일반 User-Agent와 충돌하는 패턴은 `400`으로 거부, 중복은 `409`로 응답. 규칙 관리 API 호출은 `includeAdminLogApis=false` 조회 시 제외.
+- **FCM 기반 온디맨드 현재 위치 요청 및 비동기 응답 수집 (`OnDemandLocationService`, `FirebaseFcmPushSender`, `OnDemandClientV2Controller`, `AdminOnDemandLocationV2Controller`, `V7__on_demand_location.sql`)**:
+  - 사용자당 최신 활성 기기 FCM 토큰 1건을 `user_push_tokens` 테이블로 관리하며, 동일 단말에서 계정 전환 시 기존 계정의 토큰 바인딩을 자동 해제하고 로그아웃 및 `UNREGISTERED` 응답 시 즉시 비활성화.
+  - 어드민 위치 요청 발행 API(`X-Admin-Api-Key` 인증)를 통해 특정 사용자(`SINGLE_USER`, 숫자 ID 또는 UUID `publicId`) 또는 전체 사용자(`ALL_USERS`) 대상 배치 요청을 생성하고, Firebase Admin SDK `sendEach()`(500건 단위 청크)로 High-Priority Data-only FCM 명령을 발송 (요청 쿨다운 및 TTL 만료 자동 전환 적용).
+  - 클라이언트 위치 응답 콜백 API(`ROLE_USER` JWT 소유자 검증) 수신 시 `on_demand_location_requests` 상태를 갱신하고, `LocationService`를 통해 서버 타임라인(`location`)에 동시 적재한 뒤 생성된 `savedLocationId`를 반환하여 클라이언트 로컬 DB와 이중 저장 없이 정합성을 유지.
 
 ---
 
@@ -143,7 +150,7 @@ flowchart TD
 
 저장된 위치 로그를 날짜별로 검색하고 시간순 이동 궤적과 상세 디바이스 상태를 시각적으로 분석하는 관리자 웹 애플리케이션입니다.
 
-- **버전**: `1.4.8`
+- **버전**: `1.4.9`
 - **기술 스택**: Next.js 15.5.7 (App Router), React 19, TypeScript, Tailwind CSS 4, Naver Maps API v3, TopoJSON Client, Axios, Lucide React
 
 ### 3.1 핵심 기능 및 UI/UX
@@ -165,16 +172,26 @@ flowchart TD
   - 사용자별 기초(시·군·구) / 광역(시·도) 방문 통계 조회, 검색 및 상태 필터 탭(`전체`, `방문`, `경유`, `미방문`) 지원.
   - 정렬 기준(`방문 > 경유 > 미방문`, `체류일 > 체류시간 > 코드`) 적용, 목록 내 순번(`#{num}`) 표시, 조회 시 최상단 정렬 지역 기본 선택.
   - 수동 집계 모드(`최신 로그만 반영`, `방문 규칙으로 재계산`, `처음부터 전체 재집계`) 비동기 실행 및 2초 간격 상태 폴링, `?` 도움말 팝업, 모바일 헤더(`<-` 아이콘 전용 뒤로 가기) 지원.
-- **진단 로그 통합 관리 (`src/app/logs/page.tsx`, `ApiLogsPanel.tsx`, `LocalLogsPanel.tsx`, `BlockedIpsPanel.tsx`, `apiCallLogService.ts`, `diagnosticLogService.ts`, `blockedIpService.ts`)**:
-  - `Header`의 `진단 로그` 링크로 진입하며 상단 `API 로그` / `로컬 로그` / `차단 IP` 탭 전환을 제공 (`?userId=...` 파라미터 존재 시 `로컬 로그` 탭, `?tab=blocked` 시 `차단 IP` 탭 자동 선택).
+- **진단 로그 및 위치 요청 통합 관리 (`src/app/logs/page.tsx`, `ApiLogsPanel.tsx`, `LocalLogsPanel.tsx`, `BlockedIpsPanel.tsx`, `OnDemandLocationPanel.tsx`, `apiCallLogService.ts`, `diagnosticLogService.ts`, `blockedIpService.ts`, `onDemandLocationService.ts`)**:
+  - `Header`의 `위치 요청`·`진단 로그` 링크로 진입하며 상단 `API 로그` / `로컬 로그` / `차단 IP` / `위치 요청` 탭 전환을 제공 (`?userId=...` 파라미터 존재 시 `로컬 로그` 탭, `?tab=blocked` 시 `차단 IP` 탭, `?tab=on-demand` 시 `위치 요청` 탭 자동 선택).
   - **API 로그**: 날짜 입력 및 저장된 날짜 파일 선택, 소스(`APP`/`ADMIN`/`LEGACY`/`OTHER`)·결과(`성공`/`실패`)·Method·키워드·`어드민/차단 IP 로그 조회 API 포함` 여부 필터, 건수 요약 카드, 반응형 테이블 및 페이지네이션, 네이티브 `<dialog>` 상세 보기 모달(`이 IP 차단` 연동 포함), `.jsonl` 원본 파일 다운로드를 지원.
   - **로컬 로그**: 숫자 ID 또는 UUID `publicId` 기반 사용자 업로드 로그 목록 조회, 개별 `.txt` 다운로드 및 체크박스 다중 선택 기반 `.zip` 일괄 다운로드 지원.
   - **차단 IP**: IP/상세 사유 검색 및 차단 사유(`SCANNER_UA`/`SENSITIVE_PATH`/`REPEATED_404`/`MANUAL`) 필터, 요약 카드, 수동 차단 등록(IPv4/IPv6·엔드포인트 차단 규칙 동시 등록 및 중복 규칙 안내·상세 사유·만료 시각) 및 차단 해제 확인 `<dialog>` 모달, 차단 IP별 API 호출 내역(`clientIp` 정확 일치 기준) 조회 모달 및 `API 로그 탭에서 열기` 연동을 지원.
+  - **위치 요청**: 특정 사용자(숫자 ID 또는 UUID `publicId`) 단건 요청 및 전체 사용자 일괄 요청(네이티브 `<dialog>` 확인 모달 포함), TTL 설정, 미완료 배치 2.5초 주기 자동 폴링, 상태별 집계 카드(`수신 완료`/`응답 대기`/`실패`/`시간 만료`/`기기 미등록`), 컨테이너 쿼리 반응형 결과 테이블(좌표·정밀도·측위 소스·배터리·네트워크·실패 사유 및 네이버/구글 지도 바로가기)을 지원.
   - 전 화면(`Header`, `/stats`, `/logs`)의 사용자 ID 입력칸에 최소 너비와 통일된 플레이스홀더(`사용자 ID 입력`), 1줄 유지 반응형 헤더 및 `지역 통계`·`진단 로그` 그룹 줄바꿈, `/stats`·`/logs` 페이지 드래그 방지(`select-none`)를 적용.
 
 ---
 
 ## 📋 4. 주요 변경 이력 (Version History)
+
+### v1.3.0-SNAPSHOT / v1.4.9 (2026-12-09)
+
+- **백엔드 서버 (`MootPrint-Server` v1.3.0-SNAPSHOT)**:
+  - Firebase Admin SDK 연동 및 온디맨드 현재 위치 요청·응답 아키텍처 추가 (`V7__on_demand_location.sql`, `UserPushToken`, `OnDemandLocationBatch`, `OnDemandLocationRequest`, `FirebaseFcmPushSender`, `OnDemandLocationService`, 클라이언트/어드민 v2 컨트롤러)
+  - 사용자당 단일 활성 FCM 토큰 관리(동일 기기 계정 전환 시 기존 바인딩 정리 및 `UNREGISTERED` 자동 비활성화), 특정 사용자(`SINGLE_USER`)·전체 사용자(`ALL_USERS`) High-Priority Data-only FCM 발송 및 쿨다운/TTL 만료 처리, 클라이언트 응답 수신 시 서버 `location` 타임라인 동시 적재(`savedLocationId` 반환) 및 차단 규칙 앱 정상 경로 보호 샘플 확장
+- **관리자 웹 (`MootPrint-Admin` v1.4.9)**:
+  - 온디맨드 위치 요청 프록시 라우트 및 `onDemandLocationService` 추가
+  - 상단 `Header`의 `위치 요청` 바로가기 및 `/logs?tab=on-demand` 탭(`OnDemandLocationPanel.tsx`) 추가: 특정/전체 사용자 위치 요청 발송(전체 발송 확인 `<dialog>` 모달), 미완료 배치 자동 폴링, 상태 요약 카드 및 반응형 응답 결과 테이블(좌표·정밀도·배터리·네트워크·실패 사유·외부 지도 연동) 제공
 
 ### v1.2.9-SNAPSHOT / v1.4.8 (2026-12-08)
 
