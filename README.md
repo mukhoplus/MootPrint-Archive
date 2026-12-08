@@ -12,10 +12,11 @@ MootPrint는 사용자의 이동 경로와 상태(배터리, 충전 여부, 네�
 
 ```mermaid
 flowchart TD
-    subgraph Client ["Android 모바일 클라이언트 (MootPrint v2.5.2)"]
+    subgraph Client ["Android 모바일 클라이언트 (MootPrint v2.6.0)"]
         Sensors["GPS / Network / Activity Recognition"] --> Tracker["HybridLocationManager\n(15분 정시 무조건 + 5분 조건부)"]
         Tracker --> RoomDB["Room Database v4\n(ownerKey 격리, serverId 유니크, timezoneOffset)"]
         RoomDB --> SyncEngine["LocationRepository & LocationHistorySyncWorker\n(업로드 + 커서 기반 이력 Pull)"]
+        FcmWorker["MootPrintFirebaseMessagingService & OnDemandLocationWorker\n(FCM 수신 · 한시적 포그라운드 단발 측위 · 토큰 동기화)"] --> RoomDB
         DiagLog["LocationDiagnosticLogger & UploadWorker\n(일일 00시 로그 업로드 + 7일 보충 전송)"]
         UI_App["MapActivity / StatsActivity\n(Naver Map / Google Maps)"]
     end
@@ -52,8 +53,9 @@ flowchart TD
     end
 
     SyncEngine -- "REST API (위치 저장 · 커서 동기화)" --> ApiLogFilter
+    FcmWorker -- "REST API (푸시 토큰 등록 · 온디맨드 위치 응답)" --> ApiLogFilter
     DiagLog -- "Multipart 업로드 (진단 로그)" --> ApiLogFilter
-    OnDemandSvc -. "FCM High-Priority Data Message" .-> Client
+    OnDemandSvc -. "FCM High-Priority Data Message" .-> FcmWorker
 ```
 
 ---
@@ -62,7 +64,7 @@ flowchart TD
 
 사용자의 일상 이동 경로를 배터리 소모를 최소화하면서 누락 없이 정밀 수집하는 모바일 클라이언트입니다.
 
-- **버전**: `2.5.2` (`versionCode 22`)
+- **버전**: `2.6.0` (`versionCode 24`)
 - **타깃 SDK**: Android SDK 36 (Min SDK 26)
 
 ### 1.1 핵심 기능 및 추적 메커니즘
@@ -79,8 +81,12 @@ flowchart TD
   - `LocationTrackingService`: 포그라운드 알림 유지 및 적응형(정지 5분 / 이동 1분 / 저전력 10분) 위치 보조 수집.
   - **배터리 최적화 해제 권한 플로우 (`MainActivity`)**: 전경 위치·백그라운드 위치·신체 활동 권한 이후 단계로 배터리 최적화 해제 여부를 점검해 안내 다이얼로그 및 시스템 `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` 팝업을 호출하고, 거부 시 앱 설정 폴백(`SettingsReturnTarget.BATTERY_OPTIMIZATION`) 및 대화형 v2 재인증 순서를 조율.
 - **해외 타임존 이동 및 오프라인 일괄 전송 정렬 보호**:
-  - `TimezoneOffsetUtils`: 측정 시점의 타임존 오프셋(`timezoneOffset`)을 캡처하여 보관.
+  - `TimezoneOffsetUtils` / `OfflineTimezoneResolver` / `TimezoneGrid`: 측정 시점의 타임존 오프셋(`timezoneOffset`)을 캡처하여 보관하며, 비행기 모드 등 오프라인 상태에서는 내장 경량 타임존 격자(`tz_grid.bin`) 및 공해상 경도(`round(lon / 15)`) 기반으로 측정 좌표의 타임존 오프셋을 자동 매핑.
   - 오프라인 상태(비행기 모드 등)에서 수집된 기록이 해외 착륙 후 일괄 전송될 때 동기화 시점의 기기 타임존으로 시간이 왜곡되는 문제를 방지하고, 측정 당시 오프셋 기준 단말기 로컬 시각(`toRecordLocalDateTime`)으로 직렬화 전송.
+- **FCM 기반 온디맨드 현재 위치 응답 (`MootPrintFirebaseMessagingService`, `OnDemandLocationWorker`, `PushTokenSyncWorker`, `PushTokenStore`)**:
+  - v2 로그인·세션 복구·앱 시작·`onNewToken` 시 최신 FCM 토큰을 백그라운드 `WorkManager`(`NetworkType.CONNECTED`)로 서버에 무중복 등록하고, 로그아웃 시 즉시 비활성화.
+  - 서버의 High-Priority Data-only FCM 위치 요청 수신 시 만료 시각과 현재 로그인 `publicId` 일치 여부를 검증한 뒤 `requestId` 기준 고유 `Expedited` 워커를 실행.
+  - 기존 5분/15분 정기 추적 상태(`DuplicatePreventionHelper`, `ActivityTransitionReceiver`)에 영향을 주지 않고 한시적 포그라운드 승격(`FOREGROUND_SERVICE_TYPE_LOCATION`) 기반 3단계(`GPS` $\rightarrow$ `BALANCED 네트워크` $\rightarrow$ `OS 캐시`) 단발 측위를 수행하여 응답 콜백을 전송하고, 서버가 반환한 `savedLocationId`와 함께 로컬 Room 타임라인에 `isSynced = true`로 저장.
 - **로컬 저장소 및 마이그레이션**:
   - `LocationDatabase`: Room DB v1 $\rightarrow$ v2 $\rightarrow$ v3 $\rightarrow$ v4 비파괴 마이그레이션(`MIGRATION_1_2`, `MIGRATION_2_3`, `MIGRATION_3_4`) 적용. `ownerKey`(정규화된 이메일 우선으로 v1/레거시 $\leftrightarrow$ v2 간 연속성 보장) 기반 계정별 데이터 격리와 `serverId` + `UNIQUE(ownerKey, serverId)` 인덱스를 추가하고, `LegacyLocationOwnerPolicy`로 기존 미귀속 기록을 업그레이드 후 첫 로그인 계정에 1회 안전 귀속.
   - **서버 이력 자동 동기화 (`LocationHistorySyncWorker`, `LocationHistorySyncStore`, `LocationHistoryMerger`)**: 로그인·v2 세션 확보·앱 재시작 시 백그라운드 `WorkManager`(`NetworkType.CONNECTED`, 명시적 로그인 시 `REPLACE`)가 커서 기반으로 1,000건씩 이력을 오름차순 Pull하며, `401` 토큰 갱신 재시도, 중지/취소 시 조기 완료 오판 방지 및 자동 재시도, 동기화 중 로그아웃/계정 전환 가드, `±1초` 및 좌표 오차 허용 범위 내 기존 로컬 레코드 무중복 연결, 동기화 진행 UI(`LocationHistorySyncEvents`) 갱신을 수행.
@@ -184,8 +190,12 @@ flowchart TD
 
 ## 📋 4. 주요 변경 이력 (Version History)
 
-### v1.3.0-SNAPSHOT / v1.4.9 (2026-12-09)
+### v2.6.0 / v1.3.0-SNAPSHOT / v1.4.9 (2026-12-09)
 
+- **Android 앱 (`MootPrint` v2.6.0, `versionCode 24`)**:
+  - `firebase-messaging` 연동 및 온디맨드 위치 요청 수신·응답 파이프라인 추가 (`MootPrintFirebaseMessagingService`, `OnDemandLocationPayload`, `OnDemandLocationWorker`, `PushTokenSyncWorker`, `PushTokenStore`, `OnDemandLocationModels`)
+  - v2 로그인·앱 시작·토큰 갱신 시 FCM 토큰 자동 동기화 및 로그아웃 시 Best-effort 토큰 비활성화 연동
+  - High-Priority FCM 요청 수신 시 만료 시각·계정(`publicId`) 검증 후 한시적 포그라운드 승격 기반 3단계 단발 측위 수행, 권한/위치 꺼짐/타임아웃 실패 코드 회신 및 응답 성공 시 `savedLocationId` 기반 로컬 타임라인 무중복 저장 (기존 정기 추적 로직과 완전 격리)
 - **백엔드 서버 (`MootPrint-Server` v1.3.0-SNAPSHOT)**:
   - Firebase Admin SDK 연동 및 온디맨드 현재 위치 요청·응답 아키텍처 추가 (`V7__on_demand_location.sql`, `UserPushToken`, `OnDemandLocationBatch`, `OnDemandLocationRequest`, `FirebaseFcmPushSender`, `OnDemandLocationService`, 클라이언트/어드민 v2 컨트롤러)
   - 사용자당 단일 활성 FCM 토큰 관리(동일 기기 계정 전환 시 기존 바인딩 정리 및 `UNREGISTERED` 자동 비활성화), 특정 사용자(`SINGLE_USER`)·전체 사용자(`ALL_USERS`) High-Priority Data-only FCM 발송 및 쿨다운/TTL 만료 처리, 클라이언트 응답 수신 시 서버 `location` 타임라인 동시 적재(`savedLocationId` 반환) 및 차단 규칙 앱 정상 경로 보호 샘플 확장
@@ -200,6 +210,11 @@ flowchart TD
 - **관리자 웹 (`MootPrint-Admin` v1.4.8)**:
   - `/api/block-rules` 프록시 라우트 및 `blockRuleService` 추가
   - API 로그 상세 모달의 `"이 IP 차단"` 및 차단 IP 추가 모달에서 엔드포인트 차단 규칙을 함께 전송하도록 연동하고, 이미 등록된 규칙(`409 BLOCK_RULE_ALREADY_EXISTS`)인 경우 실패 처리 대신 안내 메시지로 표시
+
+### v2.5.3 (2026-12-05)
+
+- **Android 앱 (`MootPrint` v2.5.3, `versionCode 23`)**:
+  - 비행기 모드 등 오프라인 상태에서 내장 경량 타임존 격자(`tz_grid.bin`, `OfflineTimezoneResolver`, `TimezoneGrid`) 및 공해상 경도(`round(lon / 15)`) 기반 좌표 타임존 오프셋 자동 매핑, 달력 기록 일자 조회(`getRecordedDaysInMonth`)의 기록 당시 타임존 기준 통일 및 측위 보완
 
 ### v2.5.2 (2026-12-05)
 
