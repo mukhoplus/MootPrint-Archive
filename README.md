@@ -20,7 +20,7 @@ flowchart TD
         UI_App["MapActivity / StatsActivity\n(Naver Map / Google Maps)"]
     end
 
-    subgraph Server ["백엔드 서버 (MootPrint-Server v1.2.8-SNAPSHOT)"]
+    subgraph Server ["백엔드 서버 (MootPrint-Server v1.2.9-SNAPSHOT)"]
         ApiLogFilter["ApiCallLoggingFilter\n(전체 요청/응답·요청자 캡처)"] --> IpBlockFilter["IpBlockFilter\n(DB 규칙 캐시 기반 스캐너·민감경로·반복 404 IP 차단)"]
         IpBlockFilter --> AuthFilter["Security / JWT / AdminApiKeyAuthFilter"]
         AuthFilter --> Controller["Location / Stats / DiagnosticLog / ApiLog / BlockedIp / BlockRule V2 Controllers"]
@@ -35,10 +35,10 @@ flowchart TD
         TimeHelper["LocationTimeHelper\n(기기 로컬 시각 + timezone_offset)"] -.-> Service
     end
 
-    subgraph Admin ["관리자 웹 앱 (MootPrint-Admin v1.4.7)"]
+    subgraph Admin ["관리자 웹 앱 (MootPrint-Admin v1.4.8)"]
         WebPage["Next.js App Router (React 19)"]
         Proxy["Next.js API Routes (서버 프록시)"]
-        SortEngine["locationService & regionStatsService & diagnosticLogService & apiCallLogService & blockedIpService"]
+        SortEngine["locationService & regionStatsService & diagnosticLogService & apiCallLogService & blockedIpService & blockRuleService"]
         MapDisplay["NaverMap / RegionStatsMap (TopoJSON)"]
         CardDisplay["LocationCard / Stats Sidebar / API·Local·Blocked IP Tabs"]
 
@@ -97,7 +97,7 @@ flowchart TD
 
 모바일 클라이언트로부터 실시간 및 배치 위치 데이터를 수신하고 무결성을 검증하여 영구 보관하며, 관리자 및 클라이언트의 조회를 담당합니다.
 
-- **버전**: `1.2.8-SNAPSHOT`
+- **버전**: `1.2.9-SNAPSHOT`
 - **기술 스택**: Spring Boot 3.4.1, Kotlin, Spring Data JPA, MySQL 8.0+, Spring Security
 
 ### 2.1 핵심 기능 및 아키텍처
@@ -143,7 +143,7 @@ flowchart TD
 
 저장된 위치 로그를 날짜별로 검색하고 시간순 이동 궤적과 상세 디바이스 상태를 시각적으로 분석하는 관리자 웹 애플리케이션입니다.
 
-- **버전**: `1.4.7`
+- **버전**: `1.4.8`
 - **기술 스택**: Next.js 15.5.7 (App Router), React 19, TypeScript, Tailwind CSS 4, Naver Maps API v3, TopoJSON Client, Axios, Lucide React
 
 ### 3.1 핵심 기능 및 UI/UX
@@ -169,12 +169,20 @@ flowchart TD
   - `Header`의 `진단 로그` 링크로 진입하며 상단 `API 로그` / `로컬 로그` / `차단 IP` 탭 전환을 제공 (`?userId=...` 파라미터 존재 시 `로컬 로그` 탭, `?tab=blocked` 시 `차단 IP` 탭 자동 선택).
   - **API 로그**: 날짜 입력 및 저장된 날짜 파일 선택, 소스(`APP`/`ADMIN`/`LEGACY`/`OTHER`)·결과(`성공`/`실패`)·Method·키워드·`어드민/차단 IP 로그 조회 API 포함` 여부 필터, 건수 요약 카드, 반응형 테이블 및 페이지네이션, 네이티브 `<dialog>` 상세 보기 모달(`이 IP 차단` 연동 포함), `.jsonl` 원본 파일 다운로드를 지원.
   - **로컬 로그**: 숫자 ID 또는 UUID `publicId` 기반 사용자 업로드 로그 목록 조회, 개별 `.txt` 다운로드 및 체크박스 다중 선택 기반 `.zip` 일괄 다운로드 지원.
-  - **차단 IP**: IP/상세 사유 검색 및 차단 사유(`SCANNER_UA`/`SENSITIVE_PATH`/`REPEATED_404`/`MANUAL`) 필터, 요약 카드, 수동 차단 등록(IPv4/IPv6·상세 사유·만료 시각) 및 차단 해제 확인 `<dialog>` 모달, 차단 IP별 API 호출 내역(`clientIp` 정확 일치 기준) 조회 모달 및 `API 로그 탭에서 열기` 연동을 지원.
+  - **차단 IP**: IP/상세 사유 검색 및 차단 사유(`SCANNER_UA`/`SENSITIVE_PATH`/`REPEATED_404`/`MANUAL`) 필터, 요약 카드, 수동 차단 등록(IPv4/IPv6·엔드포인트 차단 규칙 동시 등록 및 중복 규칙 안내·상세 사유·만료 시각) 및 차단 해제 확인 `<dialog>` 모달, 차단 IP별 API 호출 내역(`clientIp` 정확 일치 기준) 조회 모달 및 `API 로그 탭에서 열기` 연동을 지원.
   - 전 화면(`Header`, `/stats`, `/logs`)의 사용자 ID 입력칸에 최소 너비와 통일된 플레이스홀더(`사용자 ID 입력`), 1줄 유지 반응형 헤더 및 `지역 통계`·`진단 로그` 그룹 줄바꿈, `/stats`·`/logs` 페이지 드래그 방지(`select-none`)를 적용.
 
 ---
 
 ## 📋 4. 주요 변경 이력 (Version History)
+
+### v1.2.9-SNAPSHOT / v1.4.8 (2026-12-08)
+
+- **백엔드 서버 (`MootPrint-Server` v1.2.9-SNAPSHOT)**:
+  - API 호출 로그 분석 기반 우선 추가 권장 차단 규칙 14건(`EXTENSION` `.msi`, `.zip`, `.tar.gz`, `.tgz`, `.rar`, `.7z` 6건 및 `SEGMENT_PATH` `/dns-query`, `/resolve`, `/doh`, `/portal`, `/forum`, `/forums`, `/community`, `/board` 8건)을 DB 마이그레이션(`V6__extra_block_rules.sql`)과 `IpBlockService` 기본 규칙(`DEFAULT_RULES`)에 반영
+- **관리자 웹 (`MootPrint-Admin` v1.4.8)**:
+  - `/api/block-rules` 프록시 라우트 및 `blockRuleService` 추가
+  - API 로그 상세 모달의 `"이 IP 차단"` 및 차단 IP 추가 모달에서 엔드포인트 차단 규칙을 함께 전송하도록 연동하고, 이미 등록된 규칙(`409 BLOCK_RULE_ALREADY_EXISTS`)인 경우 실패 처리 대신 안내 메시지로 표시
 
 ### v2.5.2 (2026-12-05)
 
