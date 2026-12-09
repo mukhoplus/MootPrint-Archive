@@ -14,7 +14,7 @@ MootPrint는 사용자의 이동 경로와 상태(배터리, 충전 여부, 네�
 flowchart TD
     subgraph Client ["Android 모바일 클라이언트 (MootPrint v2.6.3)"]
         Sensors["GPS / Network / Activity Recognition"] --> Tracker["HybridLocationManager\n(15분 정시 무조건 + 5분 조건부)"]
-        Tracker --> RoomDB["Room Database v4\n(ownerKey 격리, serverId 유니크, timezoneOffset)"]
+        Tracker --> RoomDB["Room Database v5\n(ownerKey 격리, serverId 유니크, timezoneOffset, source)"]
         RoomDB --> SyncEngine["LocationRepository & LocationHistorySyncWorker\n(업로드 + 커서 기반 이력 Pull)"]
         FcmWorker["MootPrintFirebaseMessagingService & OnDemandLocationWorker\n(FCM 수신 · 한시적 포그라운드 단발 측위 · 토큰 동기화)"] --> RoomDB
         DiagLog["LocationDiagnosticLogger & UploadWorker\n(일일 00시 로그 업로드 + 7일 보충 전송)"]
@@ -38,7 +38,7 @@ flowchart TD
         TimeHelper["LocationTimeHelper\n(기기 로컬 시각 + timezone_offset)"] -.-> Service
     end
 
-    subgraph Admin ["관리자 웹 앱 (MootPrint-Admin v1.4.9)"]
+    subgraph Admin ["관리자 웹 앱 (MootPrint-Admin v1.4.10)"]
         WebPage["Next.js App Router (React 19)"]
         Proxy["Next.js API Routes (서버 프록시)"]
         SortEngine["locationService & regionStatsService & diagnosticLogService & apiCallLogService & blockedIpService & blockRuleService & onDemandLocationService"]
@@ -86,9 +86,10 @@ flowchart TD
 - **FCM 기반 온디맨드 현재 위치 응답 (`MootPrintFirebaseMessagingService`, `OnDemandLocationWorker`, `PushTokenSyncWorker`, `PushTokenStore`)**:
   - v2 로그인·세션 복구·앱 시작·`onNewToken` 시 최신 FCM 토큰을 백그라운드 `WorkManager`(`NetworkType.CONNECTED`)로 서버에 무중복 등록하고, 로그아웃 시 즉시 비활성화.
   - 서버의 High-Priority Data-only FCM 위치 요청 수신 시 만료 시각과 현재 로그인 `publicId` 일치 여부를 검증한 뒤 `requestId` 기준 고유 `Expedited` 워커를 실행.
-  - 기존 5분/15분 정기 추적 상태(`DuplicatePreventionHelper`, `ActivityTransitionReceiver`)에 영향을 주지 않고 한시적 포그라운드 승격(`FOREGROUND_SERVICE_TYPE_LOCATION`) 기반 3단계(`GPS` $\rightarrow$ `BALANCED 네트워크` $\rightarrow$ `OS 캐시`) 단발 측위를 수행하여 응답 콜백을 전송하고, 서버가 반환한 `savedLocationId`와 함께 로컬 Room 타임라인에 `isSynced = true`로 저장.
+  - 기존 5분/15분 정기 추적 상태(`DuplicatePreventionHelper`, `ActivityTransitionReceiver`)에 영향을 주지 않고 한시적 포그라운드 승격(`FOREGROUND_SERVICE_TYPE_LOCATION`) 기반 3단계(`GPS` $\rightarrow$ `BALANCED 네트워크` $\rightarrow$ `OS 캐시`) 단발 측위를 수행하여 응답 콜백을 전송하고, 서버가 반환한 `savedLocationId`와 함께 로컬 Room 타임라인에 `isSynced = true`, `source = ON_DEMAND`로 저장(`IGNORE` 방식으로 기존 기록 비덮어쓰기). 온디맨드 기록은 타임라인에는 표시되지만 `LocationDao.getLastLocation`에서 제외되어 15분 정기·5분 이동 기록, `LocationTrackingService`, `TrackingWatchdogWorker`, 재로그인 기준점 복원의 기준점으로 사용되지 않음.
+  - 서버 응답 전송 실패(5xx/429/네트워크) 시 만료 시각 여유가 있을 때만 워커 내 1회 지연 재전송(1.5초)을 수행하고, `CancellationException`은 재전파하여 워커 취소를 정상 처리.
 - **로컬 저장소 및 마이그레이션**:
-  - `LocationDatabase`: Room DB v1 $\rightarrow$ v2 $\rightarrow$ v3 $\rightarrow$ v4 비파괴 마이그레이션(`MIGRATION_1_2`, `MIGRATION_2_3`, `MIGRATION_3_4`) 적용. `ownerKey`(정규화된 이메일 우선으로 v1/레거시 $\leftrightarrow$ v2 간 연속성 보장) 기반 계정별 데이터 격리와 `serverId` + `UNIQUE(ownerKey, serverId)` 인덱스를 추가하고, `LegacyLocationOwnerPolicy`로 기존 미귀속 기록을 업그레이드 후 첫 로그인 계정에 1회 안전 귀속.
+  - `LocationDatabase`: Room DB v1 $\rightarrow$ v2 $\rightarrow$ v3 $\rightarrow$ v4 $\rightarrow$ v5 비파괴 마이그레이션(`MIGRATION_1_2`, `MIGRATION_2_3`, `MIGRATION_3_4`, `MIGRATION_4_5`) 적용. v5에서 기록 출처 `source` 컬럼(`NULL` = 정기 기록, `ON_DEMAND` = 서버 요청 기록)을 추가. `ownerKey`(정규화된 이메일 우선으로 v1/레거시 $\leftrightarrow$ v2 간 연속성 보장) 기반 계정별 데이터 격리와 `serverId` + `UNIQUE(ownerKey, serverId)` 인덱스를 추가하고, `LegacyLocationOwnerPolicy`로 기존 미귀속 기록을 업그레이드 후 첫 로그인 계정에 1회 안전 귀속.
   - **서버 이력 자동 동기화 (`LocationHistorySyncWorker`, `LocationHistorySyncStore`, `LocationHistoryMerger`)**: 로그인·v2 세션 확보·앱 재시작 시 백그라운드 `WorkManager`(`NetworkType.CONNECTED`, 명시적 로그인 시 `REPLACE`)가 커서 기반으로 1,000건씩 이력을 오름차순 Pull하며, `401` 토큰 갱신 재시도, 중지/취소 시 조기 완료 오판 방지 및 자동 재시도, 동기화 중 로그아웃/계정 전환 가드, `±1초` 및 좌표 오차 허용 범위 내 기존 로컬 레코드 무중복 연결, 동기화 진행 UI(`LocationHistorySyncEvents`) 갱신을 수행.
   - **경쟁 조건 없는 로그아웃 정리 (`AuthRepository`, `LocationScheduler`, `AuthSessionWorker`, `DuplicatePreventionHelper`, `ActivityTransitionReceiver`)**: 로그아웃 시 서버 토큰 폐기 요청 전에 로컬 프로필·세션·실행/대기 중인 모든 위치·인증·로그·동기화 워커 및 중복 방지·활동 상태를 즉시 정리.
   - `DuplicatePreventionHelper`: SharedPreferences 기반 메모리 캐싱으로 중복 검사 시 DB 부하 제거.
@@ -114,7 +115,7 @@ flowchart TD
 - **위치 데이터 수신 및 이력 동기화 API**:
   - 단건 저장: `LocationSaveRequest`
   - 일괄(Batch) 저장: `LocationBatchRequest`
-  - **커서 기반 이력 동기화 (`LocationV2Controller`, `LocationService`, `LocationRepository`, `LocationSyncDtos`)**: 커서 기반 동기화 API를 통해 `ROLE_USER` JWT 소유자의 위치 기록을 ID 오름차순 키셋 페이지네이션(최대 1,000건)으로 반환하며, `recordedAtEpochMs`·`nextAfterId`·`hasMore`를 함께 제공.
+  - **커서 기반 이력 동기화 (`LocationV2Controller`, `LocationService`, `LocationRepository`, `LocationSyncDtos`)**: 커서 기반 동기화 API를 통해 `ROLE_USER` JWT 소유자의 위치 기록을 ID 오름차순 키셋 페이지네이션(최대 1,000건)으로 반환하며, `recordedAtEpochMs`·`nextAfterId`·`hasMore`를 함께 제공. 각 항목(`LocationSyncItem`) 및 날짜별 조회(`LocationInfo`) 응답에 기록 출처 `source`(`NULL` = 정기 기록, `ON_DEMAND` = 온디맨드 기록)를 포함.
 - **중복 방지 메커니즘**:
   - 일괄 전송 패킷 내부의 중복(`distinctBy { Triple(recordedAt, latitude, longitude) }`) 제거.
   - DB 레벨 중복 체크: `existsByUserAndRecordedAtAndLatitudeAndLongitude`를 통해 멱등성 보장.
@@ -148,7 +149,7 @@ flowchart TD
 - **FCM 기반 온디맨드 현재 위치 요청 및 비동기 응답 수집 (`OnDemandLocationService`, `FirebaseFcmPushSender`, `OnDemandClientV2Controller`, `AdminOnDemandLocationV2Controller`, `V7__on_demand_location.sql`)**:
   - 사용자당 최신 활성 기기 FCM 토큰 1건을 `user_push_tokens` 테이블로 관리하며, 동일 단말에서 계정 전환 시 기존 계정의 토큰 바인딩을 자동 해제하고 로그아웃 및 `UNREGISTERED` 응답 시 즉시 비활성화.
   - 어드민 위치 요청 발행 API(`X-Admin-Api-Key` 인증)를 통해 특정 사용자(`SINGLE_USER`, 숫자 ID 또는 UUID `publicId`) 또는 전체 사용자(`ALL_USERS`) 대상 배치 요청을 생성하고, Firebase Admin SDK `sendEach()`(500건 단위 청크)로 High-Priority Data-only FCM 명령을 발송 (요청 쿨다운 및 TTL 만료 자동 전환 적용).
-  - 클라이언트 위치 응답 콜백 API(`ROLE_USER` JWT 소유자 검증) 수신 시 `on_demand_location_requests` 상태를 갱신하고, `LocationService`를 통해 서버 타임라인(`location`)에 동시 적재한 뒤 생성된 `savedLocationId`를 반환하여 클라이언트 로컬 DB와 이중 저장 없이 정합성을 유지.
+  - 클라이언트 위치 응답 콜백 API(`ROLE_USER` JWT 소유자 검증) 수신 시 `on_demand_location_requests` 상태를 갱신하고, `LocationService`를 통해 서버 타임라인(`location`)에 `source = ON_DEMAND`로 동시 적재(`V8__location_source.sql`, 지역 방문 통계에는 출처와 무관하게 포함)한 뒤 생성된 `savedLocationId`를 반환하여 클라이언트 로컬 DB와 이중 저장 없이 정합성을 유지.
 
 ---
 
@@ -156,7 +157,7 @@ flowchart TD
 
 저장된 위치 로그를 날짜별로 검색하고 시간순 이동 궤적과 상세 디바이스 상태를 시각적으로 분석하는 관리자 웹 애플리케이션입니다.
 
-- **버전**: `1.4.9`
+- **버전**: `1.4.10`
 - **기술 스택**: Next.js 15.5.7 (App Router), React 19, TypeScript, Tailwind CSS 4, Naver Maps API v3, TopoJSON Client, Axios, Lucide React
 
 ### 3.1 핵심 기능 및 UI/UX
@@ -183,7 +184,7 @@ flowchart TD
   - **API 로그**: 날짜 입력 및 저장된 날짜 파일 선택, 소스(`APP`/`ADMIN`/`LEGACY`/`OTHER`)·결과(`성공`/`실패`)·Method·키워드·`어드민/차단 IP 로그 조회 API 포함` 여부 필터, 건수 요약 카드, 반응형 테이블 및 페이지네이션, 네이티브 `<dialog>` 상세 보기 모달(`이 IP 차단` 연동 포함), `.jsonl` 원본 파일 다운로드를 지원.
   - **로컬 로그**: 숫자 ID 또는 UUID `publicId` 기반 사용자 업로드 로그 목록 조회, 개별 `.txt` 다운로드 및 체크박스 다중 선택 기반 `.zip` 일괄 다운로드 지원.
   - **차단 IP**: IP/상세 사유 검색 및 차단 사유(`SCANNER_UA`/`SENSITIVE_PATH`/`REPEATED_404`/`MANUAL`) 필터, 요약 카드, 수동 차단 등록(IPv4/IPv6·엔드포인트 차단 규칙 동시 등록 및 중복 규칙 안내·상세 사유·만료 시각) 및 차단 해제 확인 `<dialog>` 모달, 차단 IP별 API 호출 내역(`clientIp` 정확 일치 기준) 조회 모달 및 `API 로그 탭에서 열기` 연동을 지원.
-  - **위치 요청**: 특정 사용자(숫자 ID 또는 UUID `publicId`) 단건 요청 및 전체 사용자 일괄 요청(네이티브 `<dialog>` 확인 모달 포함), TTL 설정, 미완료 배치 2.5초 주기 자동 폴링, 상태별 집계 카드(`수신 완료`/`응답 대기`/`실패`/`시간 만료`/`기기 미등록`), 컨테이너 쿼리 반응형 결과 테이블(좌표·정밀도·측위 소스·배터리·네트워크·실패 사유 및 네이버/구글 지도 바로가기)을 지원.
+  - **위치 요청**: 특정 사용자(숫자 ID 또는 UUID `publicId`) 단건 요청 및 전체 사용자 일괄 요청(네이티브 `<dialog>` 확인 모달 포함), TTL 설정, 미완료 배치 2.5초 주기 순차(`setTimeout`) 자동 폴링(요청 순번·`AbortController` 기반 경합 방지), 상태별 집계 카드(`수신 완료`/`응답 대기`/`실패`/`시간 만료`/`기기 미등록`), 컨테이너 쿼리 반응형 결과 테이블(좌표·정밀도·측위 소스·배터리·네트워크·실패 사유 및 네이버/구글 지도 바로가기)을 지원.
   - 전 화면(`Header`, `/stats`, `/logs`)의 사용자 ID 입력칸에 최소 너비와 통일된 플레이스홀더(`사용자 ID 입력`), 1줄 유지 반응형 헤더 및 `지역 통계`·`진단 로그` 그룹 줄바꿈, `/stats`·`/logs` 페이지 드래그 방지(`select-none`)를 적용.
 
 ---
@@ -196,6 +197,18 @@ flowchart TD
   - **온디맨드 기록 출처 구분 및 정기 기록 판단 분리 (`LocationRecord`, `LocationDatabase`, `LocationDao`, `LocationHistoryMerger`, `OnDemandLocationWorker`)**: 로컬 기록에 `source` 컬럼(`NULL` = 정기 기록, `ON_DEMAND` = 서버 요청 기록)을 추가하고 Room DB를 v5로 마이그레이션(`MIGRATION_4_5`, 기존 기록 보존). `LocationDao.getLastLocation`에서 `ON_DEMAND` 기록을 제외해 15분 정기·5분 이동 기록, `LocationTrackingService`, `TrackingWatchdogWorker`, 재로그인 기준점 복원이 온디맨드 기록을 기준점으로 사용하지 않도록 분리하고, 온디맨드 기록은 타임라인에 그대로 표시. 이력 동기화 시 서버 `source`를 로컬 기록에 반영하고, 온디맨드 로컬 저장을 `IGNORE` 방식으로 변경해 기존 기록 덮어쓰기를 방지
 - **백엔드 서버 (`MootPrint-Server` v1.3.2-SNAPSHOT)**:
   - **위치 기록 출처 컬럼 추가 (`V8__location_source.sql`, `Location`, `LocationService`, `OnDemandLocationService`)**: `location.source` 컬럼을 추가하고 온디맨드 응답 저장 시 `ON_DEMAND`로 기록. 이력 동기화(`LocationSyncItem`) 및 날짜별 조회(`LocationInfo`) 응답에 `source`를 포함하고, 기존 온디맨드 기록 백필 SQL을 제공 (지역 방문 통계는 출처와 무관하게 기존과 동일하게 집계)
+
+### v2.6.2 / v1.3.1-SNAPSHOT / v1.4.10 (2026-12-09)
+
+- **Android 앱 (`MootPrint` v2.6.2, `versionCode 26`)**:
+  - **정기 기록 판단과 온디맨드 기록 분리 (`LocationWorker`)**: 초기·동시 정시 기록 중복 스킵 판단과 5분 이동 기록 거리 검사(`DuplicatePreventionHelper.shouldRecordNow`)가 DB 마지막 기록 대신 `DuplicatePreventionHelper`의 정기 기록 기준점(마지막 기록 시각·좌표)을 사용하도록 변경해 온디맨드 기록이 정기 기록 판단에 영향을 주지 않도록 분리
+  - **온디맨드 응답 안정화 (`OnDemandLocationWorker`, `OnDemandLocationModels`, `PushTokenSyncWorker`)**: Expedited 작업을 Android 12(S) 이상에서만 지정, 응답 전송 실패 시 만료 여유가 있을 때만 워커 내 1회 지연 재전송, 측위 Task 취소(`addOnCanceledListener`) 시 대기 고착 방지, `CancellationException` 재전파, 응답 `accepted` 필드 nullable 처리
+- **백엔드 서버 (`MootPrint-Server` v1.3.1-SNAPSHOT)**:
+  - **온디맨드 발송 결과 반영 레이스 컨디션 해결 (`OnDemandLocationService`, `OnDemandLocationRequestRepository`)**: FCM 발송 결과 저장을 `PENDING` 상태일 때만 전이하는 원자적 조건부 UPDATE(`transitionStatusIfCurrent`)로 변경해 빠른 클라이언트 응답(`COMPLETED`/`FAILED`)이 덮어써지지 않도록 보강
+  - **FCM 토큰 오비활성화 방지 (`FirebaseFcmPushSender`, `AuthV2Service`)**: `INVALID_ARGUMENT` 오류를 `UNREGISTERED`로 취급하지 않도록 수정하고, 만료되지 않은 리프레시 토큰으로 로그아웃한 경우에만 푸시 토큰을 비활성화
+  - **인덱스 및 스케줄링 보강 (`V7__on_demand_location.sql`, `OnDemandLocationBatch`, `OnDemandLocationRequest`, `SchedulingConfig`)**: 쿨다운·최근 요청 조회용 인덱스(`idx_odl_batches_scope_time`, `idx_odl_batches_requested_at`, `idx_odl_requests_user_time`) 추가, 통계 배치 비활성화 설정과 무관하게 스케줄링(온디맨드 만료 처리 등)이 항상 동작하도록 변경
+- **관리자 웹 (`MootPrint-Admin` v1.4.10)**:
+  - **위치 요청 패널 안정화 (`OnDemandLocationPanel.tsx`, `onDemandLocationService.ts`, `/api/location-requests` 프록시)**: 목록·상세 조회 중복 API 호출과 폴링 레이스 컨디션을 요청 순번·`AbortController`로 해결하고, 느린 응답 시 abort 루프를 막기 위해 폴링을 `setInterval`에서 순차 `setTimeout`으로 전환. 로딩 상태 고착 및 이전 오류 메시지 잔존 수정, 프록시 타임아웃(조회 15초·발송 30초)·`limit`(1~50) 검증 및 배치 ID UUID 형식 검증 추가
 
 ### v2.6.1 (2026-12-09)
 
