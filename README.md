@@ -12,7 +12,7 @@ MootPrint는 사용자의 이동 경로와 상태(배터리, 충전 여부, 네�
 
 ```mermaid
 flowchart TD
-    subgraph Client ["Android 모바일 클라이언트 (MootPrint v2.6.2)"]
+    subgraph Client ["Android 모바일 클라이언트 (MootPrint v2.6.3)"]
         Sensors["GPS / Network / Activity Recognition"] --> Tracker["HybridLocationManager\n(15분 정시 무조건 + 5분 조건부)"]
         Tracker --> RoomDB["Room Database v4\n(ownerKey 격리, serverId 유니크, timezoneOffset)"]
         RoomDB --> SyncEngine["LocationRepository & LocationHistorySyncWorker\n(업로드 + 커서 기반 이력 Pull)"]
@@ -21,7 +21,7 @@ flowchart TD
         UI_App["MapActivity / StatsActivity\n(Naver Map / Google Maps)"]
     end
 
-    subgraph Server ["백엔드 서버 (MootPrint-Server v1.3.1-SNAPSHOT)"]
+    subgraph Server ["백엔드 서버 (MootPrint-Server v1.3.2-SNAPSHOT)"]
         ApiLogFilter["ApiCallLoggingFilter\n(전체 요청/응답·요청자 캡처)"] --> IpBlockFilter["IpBlockFilter\n(DB 규칙 캐시 기반 스캐너·민감경로·반복 404 IP 차단)"]
         IpBlockFilter --> AuthFilter["Security / JWT / AdminApiKeyAuthFilter"]
         AuthFilter --> Controller["Location / Stats / DiagnosticLog / ApiLog / BlockedIp / BlockRule / OnDemand V2 Controllers"]
@@ -64,7 +64,7 @@ flowchart TD
 
 사용자의 일상 이동 경로를 배터리 소모를 최소화하면서 누락 없이 정밀 수집하는 모바일 클라이언트입니다.
 
-- **버전**: `2.6.1` (`versionCode 25`)
+- **버전**: `2.6.3` (`versionCode 27`)
 - **타깃 SDK**: Android SDK 36 (Min SDK 26)
 
 ### 1.1 핵심 기능 및 추적 메커니즘
@@ -106,7 +106,7 @@ flowchart TD
 
 모바일 클라이언트로부터 실시간 및 배치 위치 데이터를 수신하고 무결성을 검증하여 영구 보관하며, 관리자 및 클라이언트의 조회를 담당합니다.
 
-- **버전**: `1.3.0-SNAPSHOT`
+- **버전**: `1.3.2-SNAPSHOT`
 - **기술 스택**: Spring Boot 3.5.3, Kotlin, Spring Data JPA, MySQL 8.0+, Spring Security, Firebase Admin SDK
 
 ### 2.1 핵심 기능 및 아키텍처
@@ -189,6 +189,13 @@ flowchart TD
 ---
 
 ## 📋 4. 주요 변경 이력 (Version History)
+
+### v2.6.3 / v1.3.2-SNAPSHOT (2026-12-09)
+
+- **Android 앱 (`MootPrint` v2.6.3, `versionCode 27`)**:
+  - **온디맨드 기록 출처 구분 및 정기 기록 판단 분리 (`LocationRecord`, `LocationDatabase`, `LocationDao`, `LocationHistoryMerger`, `OnDemandLocationWorker`)**: 로컬 기록에 `source` 컬럼(`NULL` = 정기 기록, `ON_DEMAND` = 서버 요청 기록)을 추가하고 Room DB를 v5로 마이그레이션(`MIGRATION_4_5`, 기존 기록 보존). `LocationDao.getLastLocation`에서 `ON_DEMAND` 기록을 제외해 15분 정기·5분 이동 기록, `LocationTrackingService`, `TrackingWatchdogWorker`, 재로그인 기준점 복원이 온디맨드 기록을 기준점으로 사용하지 않도록 분리하고, 온디맨드 기록은 타임라인에 그대로 표시. 이력 동기화 시 서버 `source`를 로컬 기록에 반영하고, 온디맨드 로컬 저장을 `IGNORE` 방식으로 변경해 기존 기록 덮어쓰기를 방지
+- **백엔드 서버 (`MootPrint-Server` v1.3.2-SNAPSHOT)**:
+  - **위치 기록 출처 컬럼 추가 (`V8__location_source.sql`, `Location`, `LocationService`, `OnDemandLocationService`)**: `location.source` 컬럼을 추가하고 온디맨드 응답 저장 시 `ON_DEMAND`로 기록. 이력 동기화(`LocationSyncItem`) 및 날짜별 조회(`LocationInfo`) 응답에 `source`를 포함하고, 기존 온디맨드 기록 백필 SQL을 제공 (지역 방문 통계는 출처와 무관하게 기존과 동일하게 집계)
 
 ### v2.6.1 (2026-12-09)
 
