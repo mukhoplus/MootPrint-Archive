@@ -64,7 +64,7 @@ flowchart TD
 
 사용자의 일상 이동 경로를 배터리 소모를 최소화하면서 누락 없이 정밀 수집하는 모바일 클라이언트입니다.
 
-- **버전**: `2.6.3` (`versionCode 27`)
+- **버전**: `2.6.4` (`versionCode 28`)
 - **타깃 SDK**: Android SDK 36 (Min SDK 26)
 
 ### 1.1 핵심 기능 및 추적 메커니즘
@@ -84,6 +84,7 @@ flowchart TD
   - `TimezoneOffsetUtils` / `OfflineTimezoneResolver` / `TimezoneGrid`: 측정 시점의 타임존 오프셋(`timezoneOffset`)을 캡처하여 보관하며, 비행기 모드 등 오프라인 상태에서는 내장 경량 타임존 격자(`tz_grid.bin`) 및 공해상 경도(`round(lon / 15)`) 기반으로 측정 좌표의 타임존 오프셋을 자동 매핑.
   - 오프라인 상태(비행기 모드 등)에서 수집된 기록이 해외 착륙 후 일괄 전송될 때 동기화 시점의 기기 타임존으로 시간이 왜곡되는 문제를 방지하고, 측정 당시 오프셋 기준 단말기 로컬 시각(`toRecordLocalDateTime`)으로 직렬화 전송.
 - **FCM 기반 온디맨드 현재 위치 응답 (`MootPrintFirebaseMessagingService`, `OnDemandLocationWorker`, `PushTokenSyncWorker`, `PushTokenStore`)**:
+  - **v2 세션 자동 유지 (`AuthSessionManager`, `AuthSessionCoordinator`, `AuthReconnectNotifier`)**: 토큰 갱신 요청~저장을 `NonCancellable` 구간으로 처리해 워커가 중단돼도 회전된 토큰을 잃지 않으며, 세션이 끊기면 저장된 로그인 이메일로 계정을 지정한 `silentSignIn()`(`setAccountName`)으로 이전 계정에 자동 재로그인. 사용자 조작이 필요한 실패(`SIGN_IN_REQUIRED` 등)는 알림 1회로 안내.
   - v2 로그인·세션 복구·앱 시작·`onNewToken` 시 최신 FCM 토큰을 백그라운드 `WorkManager`(`NetworkType.CONNECTED`)로 서버에 무중복 등록하고, 로그아웃 시 즉시 비활성화.
   - 서버의 High-Priority Data-only FCM 위치 요청 수신 시 만료 시각과 현재 로그인 `publicId` 일치 여부를 검증한 뒤 `requestId` 기준 고유 `Expedited` 워커를 실행.
   - 기존 5분/15분 정기 추적 상태(`DuplicatePreventionHelper`, `ActivityTransitionReceiver`)에 영향을 주지 않고 한시적 포그라운드 승격(`FOREGROUND_SERVICE_TYPE_LOCATION`) 기반 3단계(`GPS` $\rightarrow$ `BALANCED 네트워크` $\rightarrow$ `OS 캐시`) 단발 측위를 수행하여 응답 콜백을 전송하고, 서버가 반환한 `savedLocationId`와 함께 로컬 Room 타임라인에 `isSynced = true`, `source = ON_DEMAND`로 저장(`IGNORE` 방식으로 기존 기록 비덮어쓰기). 온디맨드 기록은 타임라인에는 표시되지만 `LocationDao.getLastLocation`에서 제외되어 15분 정기·5분 이동 기록, `LocationTrackingService`, `TrackingWatchdogWorker`, 재로그인 기준점 복원의 기준점으로 사용되지 않음.
@@ -107,7 +108,7 @@ flowchart TD
 
 모바일 클라이언트로부터 실시간 및 배치 위치 데이터를 수신하고 무결성을 검증하여 영구 보관하며, 관리자 및 클라이언트의 조회를 담당합니다.
 
-- **버전**: `1.3.2-SNAPSHOT`
+- **버전**: `1.3.3-SNAPSHOT`
 - **기술 스택**: Spring Boot 3.5.3, Kotlin, Spring Data JPA, MySQL 8.0+, Spring Security, Firebase Admin SDK
 
 ### 2.1 핵심 기능 및 아키텍처
@@ -127,6 +128,7 @@ flowchart TD
   - `LocationService.getLocationsByDate`: 요청된 날짜 범위의 데이터를 조회한 뒤, 절대 시각 오름차순(동일 시각일 경우 `id` 오름차순)으로 정렬하여 반환함으로써 해외 이동 시 시간 역전 현상을 원천 방지.
 - **보안 및 인증**:
   - `CustomAuthFilter`, `ApiV2SecurityConfig`, `AdminApiKeyAuthFilter`를 통한 v2 JWT 및 관리자 API Key 인증 지원.
+  - 리프레시 토큰 회전(`AuthV2Service`): 갱신 시 행 잠금(`PESSIMISTIC_WRITE`)으로 직렬화하고, 회전 직후 유예 시간(`mootprint.jwt.refresh-token-reuse-grace`, 기본 `PT5M`) 안의 구 토큰 재사용은 후계 토큰이 아직 쓰이지 않았을 때만 재발급 (응답 유실 복구).
 - **국내 행정구역 방문 통계 및 배치 처리**:
   - `RegionSpatialIndex`: `sigungu-backend.geo.json` 로딩 시 Jackson Streaming API(`JsonParser`)로 Feature 단위 파싱을 수행하여 제한된 JVM 힙 메모리(240MiB)에서도 `OutOfMemoryError` 없이 공간 인덱스를 구축.
   - `RegionSessionAnalyzer` / `RegionStatsService`: 위치 로그의 시·군·구 및 시·도 단위 방문(`VISITED`)·경유(`PASSED`)·미방문(`NONE`) 판정 및 체류일·누적 체류 시간 집계.
@@ -190,6 +192,17 @@ flowchart TD
 ---
 
 ## 📋 4. 주요 변경 이력 (Version History)
+
+### v2.6.4 / v1.3.3-SNAPSHOT (2026-12-10)
+
+- **Android 앱 (`MootPrint` v2.6.4, `versionCode 28`)**:
+  - **토큰 갱신 응답 유실 방지 (`AuthSessionCoordinator`, `AuthSessionManager`)**: 리프레시 요청과 새 세션 저장을 `withContext(NonCancellable)`로 묶어 `LocationWorker` 등 호출 작업이 중단돼도 서버가 회전한 토큰을 저장하도록 수정. 인증 전용 `OkHttpClient`에 타임아웃(connect 15초·read 30초·write 15초·call 40초)을 명시 (위치 업로드 클라이언트는 변경 없음)
+  - **이전 계정으로 자동 재로그인 (`AuthSessionManager.createGoogleSignInClient`, `fetchFreshGoogleIdTokenSilently`)**: 세션 복구 시 프로필 이메일로 `GoogleSignInOptions.setAccountName`을 지정한 `silentSignIn()`을 먼저 시도하고, 실패하면 기존 계정 미지정 방식으로 1회 재시도. 다중 계정 기기에서 `SIGN_IN_REQUIRED(4)`로 복구가 반복 실패하던 문제 대응. 돌아온 계정이 프로필과 다르면 사용하지 않음(`SILENT_SIGNIN_ACCOUNT_MISMATCH`). 최초 로그인 화면은 기존처럼 계정 선택 유지
+  - **계정 재연결 알림 (`AuthReconnectNotifier`)**: 자동 복구가 `SILENT_SIGNIN_4` / `SILENT_SIGNIN_ACCOUNT_MISMATCH`로 실패하면 "계정 다시 연결 필요" 알림을 실패 구간당 1회 표시(탭 시 앱 실행 → 기존 재인증 흐름), 세션 확보·로그아웃 시 자동 제거
+  - **진단 로그 보강 (`LocationDiagnosticLogger`, `LocationWorker`)**: `[AUTH] v2_refresh_ok / v2_refresh_unauthorized / v2_refresh_transient`, `v2_recover_hinted_failed`, `reconnect_notification_shown`, 워커 중단 시 `[WORKER] stopped ... reason=`(Android 12+ `stopReason`) 기록
+- **백엔드 서버 (`MootPrint-Server` v1.3.3-SNAPSHOT)**:
+  - **리프레시 토큰 재사용 유예 (`AuthV2Service`, `RefreshToken`, `RefreshTokenRepository`, `JwtProperties`)**: `refresh_token`에 `revoke_reason`(`ROTATED`/`LOGOUT`)·`replaced_by_hash` 컬럼 추가(`V9__refresh_token_reuse_grace.sql`, 배포 전 수동 적용, 기존 행 null). 갱신 조회를 `PESSIMISTIC_WRITE` 잠금으로 직렬화하고, 회전 후 `mootprint.jwt.refresh-token-reuse-grace`(기본 `PT5M`, `PT0S`면 비활성) 이내에 구 토큰이 다시 오면 마지막 후계 토큰이 미사용일 때만 새 토큰 쌍을 재발급(`REFRESH_GRACE_REISSUE` 로그). 로그아웃 토큰·기존 행·유예 경과·후계 사용 후 재사용은 기존과 동일하게 `401 INVALID_REFRESH_TOKEN`
+- **배경 (2026-12-10 사례)**: 15:15 토큰 회전 응답을 앱이 저장하지 못해 다음 갱신이 401로 끊기고, 계정 미지정 `silentSignIn()`이 다중 계정 기기에서 `SIGN_IN_REQUIRED(4)`로 반복 실패해 약 3시간(13건) 위치가 서버에 저장되지 않음(로컬 보존 후 재로그인 시 업로드). v2 로그인 프로필은 레거시 `userId`가 0이라 레거시 폴백도 동작하지 않았으며, 레거시 제거 방침에 따라 폴백은 확장하지 않음
 
 ### v2.6.3 / v1.3.2-SNAPSHOT (2026-12-09)
 
