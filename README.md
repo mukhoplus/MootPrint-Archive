@@ -435,3 +435,14 @@ cd MootPrint-Server && ./gradlew bootRun
 # Web Admin (MootPrint-Admin)
 cd MootPrint-Admin && npm install && npm run build && npm run start
 ```
+
+### Git 브랜치 및 APK 배포 워크플로우 (`MootPrint`)
+
+- **브랜치 구조 (간소화 Git Flow)**:
+  - `main`: 배포 가능한 안정 버전만 유지 (직접 커밋 금지)
+  - `develop`: 다음 릴리스를 위한 통합 개발 브랜치
+  - `feature/*`, `fix/*`, `docs/*`: `develop`에서 분기해 작업 후 `develop`으로 PR 머지
+  - `hotfix/*`: `main`에서 분기해 `main` PR 머지 후 `origin/main`을 `develop`에 동기화
+- **PR Assignee / Label 규칙**: `gh pr create` 시 기본 Assignee(`@me`) 및 브랜치별 라벨(`feature/*`→`enhancement`, `fix/*`·`hotfix/*`→`bug`, `docs/*`→`documentation`, `develop -> main` 릴리스→`release`) 자동 적용
+- **버전 상승 기준**: `versionName` (`MAJOR.MINOR.PATCH`) 및 배포 시 `versionCode +1` (문서·비릴리스 변경만 반영할 때는 버전 유지)
+- **APK 자동 배포 (버전 상승 `main` 머지 시)**: `./gradlew assembleRelease` 빌드 후 Antigravity Google Drive 플러그인(`komogoon@gmail.com` 우선)으로 `MootPrint-배포 파일`(`1lSoTGNKw5Xka73j0nucDjGZJf08k0k51`) 폴더에 `mootprint-<버전>-release.apk` 형식으로 업로드 (문서·비릴리스 머지 시 생략)
