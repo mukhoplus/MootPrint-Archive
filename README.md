@@ -78,7 +78,6 @@ flowchart TD
   - 신규 설치·재로그인 직후 즉시 1회 초기 기록(`START_TRACKING`) 및 권한/GPS 미준비(`ENV_NOT_READY`) 상태에서도 알람 체인을 유지하다 환경 준비 즉시 기록(`ENV_READY`) 복구 지원.
   - `TrackingWatchdogWorker`: 15분 주기로 알람 체인 생존 상태를 감시하고 끊김 발생 시 자동 복구.
   - `BootReceiver`: 로그인 사용자에 한해 부팅 완료(`BOOT_COMPLETED`), Exact Alarm 권한 변경, 앱 업데이트(`MY_PACKAGE_REPLACED`) 시 추적 체인 자동 승계 및 복구.
-  - `LocationTrackingService`: 포그라운드 알림 유지 및 적응형(정지 5분 / 이동 1분 / 저전력 10분) 위치 보조 수집.
   - **배터리 최적화 해제 권한 플로우 (`MainActivity`)**: 전경 위치·백그라운드 위치·신체 활동 권한 이후 단계로 배터리 최적화 해제 여부를 점검해 안내 다이얼로그 및 시스템 `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` 팝업을 호출하고, 거부 시 앱 설정 폴백(`SettingsReturnTarget.BATTERY_OPTIMIZATION`) 및 대화형 v2 재인증 순서를 조율.
 - **해외 타임존 이동 및 오프라인 일괄 전송 정렬 보호**:
   - `TimezoneOffsetUtils` / `OfflineTimezoneResolver` / `TimezoneGrid`: 측정 시점의 타임존 오프셋(`timezoneOffset`)을 캡처하여 보관하며, 비행기 모드 등 오프라인 상태에서는 내장 경량 타임존 격자(`tz_grid.bin`) 및 공해상 경도(`round(lon / 15)`) 기반으로 측정 좌표의 타임존 오프셋을 자동 매핑.
@@ -87,7 +86,7 @@ flowchart TD
   - **v2 세션 자동 유지 (`AuthSessionManager`, `AuthSessionCoordinator`, `AuthReconnectNotifier`)**: 토큰 갱신 요청~저장을 `NonCancellable` 구간으로 처리해 워커가 중단돼도 회전된 토큰을 잃지 않으며, 세션이 끊기면 저장된 로그인 이메일로 계정을 지정한 `silentSignIn()`(`setAccountName`)으로 이전 계정에 자동 재로그인. 사용자 조작이 필요한 실패(`SIGN_IN_REQUIRED` 등)는 알림 1회로 안내.
   - v2 로그인·세션 복구·앱 시작·`onNewToken` 시 최신 FCM 토큰을 백그라운드 `WorkManager`(`NetworkType.CONNECTED`)로 서버에 무중복 등록하고, 로그아웃 시 즉시 비활성화.
   - 서버의 High-Priority Data-only FCM 위치 요청 수신 시 만료 시각과 현재 로그인 `publicId` 일치 여부를 검증한 뒤 `requestId` 기준 고유 `Expedited` 워커를 실행.
-  - 기존 5분/15분 정기 추적 상태(`DuplicatePreventionHelper`, `ActivityTransitionReceiver`)에 영향을 주지 않고 한시적 포그라운드 승격(`FOREGROUND_SERVICE_TYPE_LOCATION`) 기반 3단계(`GPS` $\rightarrow$ `BALANCED 네트워크` $\rightarrow$ `OS 캐시`) 단발 측위를 수행하여 응답 콜백을 전송하고, 서버가 반환한 `savedLocationId`와 함께 로컬 Room 타임라인에 `isSynced = true`, `source = ON_DEMAND`로 저장(`IGNORE` 방식으로 기존 기록 비덮어쓰기). 온디맨드 기록은 타임라인에는 표시되지만 `LocationDao.getLastLocation`에서 제외되어 15분 정기·5분 이동 기록, `LocationTrackingService`, `TrackingWatchdogWorker`, 재로그인 기준점 복원의 기준점으로 사용되지 않음.
+  - 기존 5분/15분 정기 추적 상태(`DuplicatePreventionHelper`, `ActivityTransitionReceiver`)에 영향을 주지 않고 한시적 포그라운드 승격(`FOREGROUND_SERVICE_TYPE_LOCATION`) 기반 3단계(`GPS` $\rightarrow$ `BALANCED 네트워크` $\rightarrow$ `OS 캐시`) 단발 측위를 수행하여 응답 콜백을 전송하고, 서버가 반환한 `savedLocationId`와 함께 로컬 Room 타임라인에 `isSynced = true`, `source = ON_DEMAND`로 저장(`IGNORE` 방식으로 기존 기록 비덮어쓰기). 온디맨드 기록은 타임라인에는 표시되지만 `LocationDao.getLastLocation`에서 제외되어 15분 정기·5분 이동 기록, `TrackingWatchdogWorker`, 재로그인 기준점 복원의 기준점으로 사용되지 않음.
   - 서버 응답 전송 실패(5xx/429/네트워크) 시 만료 시각 여유가 있을 때만 워커 내 1회 지연 재전송(1.5초)을 수행하고, `CancellationException`은 재전파하여 워커 취소를 정상 처리.
 - **로컬 저장소 및 마이그레이션**:
   - `LocationDatabase`: Room DB v1 $\rightarrow$ v2 $\rightarrow$ v3 $\rightarrow$ v4 $\rightarrow$ v5 비파괴 마이그레이션(`MIGRATION_1_2`, `MIGRATION_2_3`, `MIGRATION_3_4`, `MIGRATION_4_5`) 적용. v5에서 기록 출처 `source` 컬럼(`NULL` = 정기 기록, `ON_DEMAND` = 서버 요청 기록)을 추가. `ownerKey`(정규화된 이메일 우선으로 v1/레거시 $\leftrightarrow$ v2 간 연속성 보장) 기반 계정별 데이터 격리와 `serverId` + `UNIQUE(ownerKey, serverId)` 인덱스를 추가하고, `LegacyLocationOwnerPolicy`로 기존 미귀속 기록을 업그레이드 후 첫 로그인 계정에 1회 안전 귀속.
@@ -193,9 +192,14 @@ flowchart TD
 
 ## 📋 4. 주요 변경 이력 (Version History)
 
+### develop 선반영 (2026-12-12)
+
+- **Android 앱 (`MootPrint` `develop`)**:
+  - **미사용 `LocationTrackingService` 및 잔여 참조 제거**: 실행 경로(`startService`/`startForegroundService`/`bindService`)에서 호출되지 않던 `LocationTrackingService`, `LocationTrackingServiceConfigTest`, `AndroidManifest.xml` 서비스 선언, `HybridLocationManager`의 관련 메서드·상태 필드(`startForegroundService`/`stopForegroundService`/`isForegroundServiceRunning`/`foregroundServiceActive`) 및 미사용 문자열(`feature_foreground`)·주석·문서 설명을 제거하고 실제 구조(`AlarmManager` + `ActivityTransitionReceiver` + `LocationWorker` + `TrackingWatchdogWorker`) 기준으로 정리 (워커 포그라운드 승격용 `FOREGROUND_SERVICE`/`FOREGROUND_SERVICE_LOCATION` 권한 및 `SystemForegroundService` 선언은 유지)
+
 ### v2.6.5 (2026-12-12)
 
-- **Android 앱 (`MootPrint` v2.6.5, `versionCode 29`)**:
+- **Android 앱 (`MootPrint` v2.6.5, `versionCode 29`)** *(실행되지 않는 서비스에 적용되어 실제 동작 변화 없음)*:
   - **서비스 위치 요청 중복 재등록 제거 (`LocationTrackingService`)**: `AppliedRequest` 및 `computeRequestConfig` 순수 함수 분리와 `synchronized(requestLock)` 멱등화로 설정이 동일할 때 반복 `removeLocationUpdates` → `requestLocationUpdates`를 방지. `batteryReceiver` 정수 퍼센트 변화 필터링·`scale <= 0` 가드, `startLocationTracking()` 중복 등록 제거, `addOnFailureListener` 비동기 실패 롤백 및 `[SERVICE]` 진단 로그 추가
   - **장시간 정지 시 `BALANCED` 전환 (`LocationTrackingService`)**: 15분 이상 정지(`stationarySinceElapsedMs`, `SystemClock.elapsedRealtime()`) 지속 시 `PRIORITY_BALANCED_POWER_ACCURACY`로 낮추고 이동 감지 시 즉시 `HIGH/1m`로 복귀. 50m 정확도 게이트(`isMovementTrustworthy`, `shouldSkipServiceRecord`)로 실내 Wi-Fi 흔들림에 의한 오탐·오기록을 방어하며 오차 초과 대이동(`distanceM > accuracyM + 100m`)은 통과
 
