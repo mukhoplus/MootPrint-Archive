@@ -12,7 +12,7 @@ MootPrint는 사용자의 이동 경로와 상태(배터리, 충전 여부, 네�
 
 ```mermaid
 flowchart TD
-    subgraph Client ["Android 모바일 클라이언트 (MootPrint v2.6.3)"]
+    subgraph Client ["Android 모바일 클라이언트 (MootPrint v2.6.5)"]
         Sensors["GPS / Network / Activity Recognition"] --> Tracker["HybridLocationManager\n(15분 정시 무조건 + 5분 조건부)"]
         Tracker --> RoomDB["Room Database v5\n(ownerKey 격리, serverId 유니크, timezoneOffset, source)"]
         RoomDB --> SyncEngine["LocationRepository & LocationHistorySyncWorker\n(업로드 + 커서 기반 이력 Pull)"]
@@ -64,7 +64,7 @@ flowchart TD
 
 사용자의 일상 이동 경로를 배터리 소모를 최소화하면서 누락 없이 정밀 수집하는 모바일 클라이언트입니다.
 
-- **버전**: `2.6.4` (`versionCode 28`)
+- **버전**: `2.6.5` (`versionCode 29`)
 - **타깃 SDK**: Android SDK 36 (Min SDK 26)
 
 ### 1.1 핵심 기능 및 추적 메커니즘
@@ -192,6 +192,12 @@ flowchart TD
 ---
 
 ## 📋 4. 주요 변경 이력 (Version History)
+
+### v2.6.5 (2026-12-12)
+
+- **Android 앱 (`MootPrint` v2.6.5, `versionCode 29`)**:
+  - **서비스 위치 요청 중복 재등록 제거 (`LocationTrackingService`)**: `AppliedRequest` 및 `computeRequestConfig` 순수 함수 분리와 `synchronized(requestLock)` 멱등화로 설정이 동일할 때 반복 `removeLocationUpdates` → `requestLocationUpdates`를 방지. `batteryReceiver` 정수 퍼센트 변화 필터링·`scale <= 0` 가드, `startLocationTracking()` 중복 등록 제거, `addOnFailureListener` 비동기 실패 롤백 및 `[SERVICE]` 진단 로그 추가
+  - **장시간 정지 시 `BALANCED` 전환 (`LocationTrackingService`)**: 15분 이상 정지(`stationarySinceElapsedMs`, `SystemClock.elapsedRealtime()`) 지속 시 `PRIORITY_BALANCED_POWER_ACCURACY`로 낮추고 이동 감지 시 즉시 `HIGH/1m`로 복귀. 50m 정확도 게이트(`isMovementTrustworthy`, `shouldSkipServiceRecord`)로 실내 Wi-Fi 흔들림에 의한 오탐·오기록을 방어하며 오차 초과 대이동(`distanceM > accuracyM + 100m`)은 통과
 
 ### v2.6.4 / v1.3.3-SNAPSHOT (2026-12-10)
 
